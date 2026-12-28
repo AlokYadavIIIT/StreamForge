@@ -31,3 +31,25 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Environment Variables and Secrets ###
+.env
+.env.*
+!.env.example
+application-local.properties
+application-secret.properties
+
+### StreamForge Video Storage ###
+/uploads/
+/storage/
+/videos/
+*.part
+*.tmp
+
+### Logs ###
+*.log
+/logs/
+
+### Operating System Files ###
+.DS_Store
+Thumbs.db
