@@ -1,0 +1,21 @@
+package com.StreamForge.StreamForge.dto.response;
+
+import com.StreamForge.StreamForge.enums.VideoStatus;
+
+import java.time.Instant;
+import java.util.UUID;
+
+public record VideoResponse(
+
+        UUID id,
+        String title,
+        String description,
+        Long fileSize,
+        Long duration,
+        VideoStatus status,
+        String playbackUrl,
+        Instant createdAt,
+        Instant updatedAt
+
+) {
+}
