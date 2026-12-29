@@ -136,9 +136,37 @@ public class Video implements Persistable<UUID> {
         return isNew;
     }
 
+    public String getStorageKey() {
+        return storageKey;
+    }
+
     @PostPersist
     @PostLoad
     protected void markNotNew() {
         isNew = false;
     }
+
+    public void markUploaded(long fileSize) {
+
+        if (status != VideoStatus.UPLOADING) {
+            throw new IllegalStateException(
+                    "Video is not in uploading state"
+            );
+        }
+
+        if (fileSize <= 0) {
+            throw new IllegalArgumentException(
+                    "File size must be positive"
+            );
+        }
+
+        this.fileSize = fileSize;
+        this.status = VideoStatus.UPLOADED;
+    }
+
+    public void updateMetadata(String title, String description) {
+        this.title = title;
+        this.description = description;
+    }
+
 }
