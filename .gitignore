@@ -1,23 +1,30 @@
+
+# ==========================================
+# StreamForge - Git Ignore Configuration
+# ==========================================
+
+### Maven and Build Artifacts ###
 HELP.md
 target/
+build/
+*.class
 .mvn/wrapper/maven-wrapper.jar
-!**/src/main/**/target/
-!**/src/test/**/target/
 
-### STS ###
-.apt_generated
+### Spring Tool Suite (STS) ###
+.apt_generated/
 .classpath
 .factorypath
 .project
-.settings
+.settings/
 .springBeans
-.sts4-cache
+.sts4-cache/
 
 ### IntelliJ IDEA ###
-.idea
+.idea/
 *.iws
 *.iml
 *.ipr
+out/
 
 ### NetBeans ###
 /nbproject/private/
@@ -25,9 +32,6 @@ target/
 /dist/
 /nbdist/
 /.nb-gradle/
-build/
-!**/src/main/**/build/
-!**/src/test/**/build/
 
 ### VS Code ###
 .vscode/
@@ -38,18 +42,37 @@ build/
 !.env.example
 application-local.properties
 application-secret.properties
+application-local.yml
+application-secret.yml
+application-local.yaml
+application-secret.yaml
+secrets/
 
 ### StreamForge Video Storage ###
 /uploads/
 /storage/
 /videos/
+/temp/
+/tmp/
 *.part
 *.tmp
 
 ### Logs ###
 *.log
+*.log.*
 /logs/
+
+### Test and Coverage Reports ###
+/test-results/
+/coverage/
+.jacoco/
 
 ### Operating System Files ###
 .DS_Store
 Thumbs.db
+Desktop.ini
+
+### Maven Wrapper - Keep Tracked ###
+!mvnw
+!mvnw.cmd
+!.mvn/wrapper/maven-wrapper.properties
