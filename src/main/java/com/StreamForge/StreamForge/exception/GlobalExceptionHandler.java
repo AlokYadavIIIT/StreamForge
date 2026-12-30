@@ -97,4 +97,33 @@ public class GlobalExceptionHandler
                 ex, problem, headers, status, request
         );
     }
+    @ExceptionHandler(HlsFileNotFoundException.class)
+    public ProblemDetail handleHlsFileNotFound(
+            HlsFileNotFoundException ex
+    ) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.NOT_FOUND,
+                ex.getMessage()
+        );
+
+        problem.setTitle("HLS File Not Found");
+
+        return problem;
+    }
+
+    @ExceptionHandler(VideoNotReadyException.class)
+    public ProblemDetail handleVideoNotReady(
+            VideoNotReadyException ex
+    ) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                ex.getMessage()
+        );
+
+        problem.setTitle("Video Not Ready");
+
+        return problem;
+    }
 }
