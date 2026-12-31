@@ -97,10 +97,10 @@ public class GlobalExceptionHandler
                 ex, problem, headers, status, request
         );
     }
+
     @ExceptionHandler(HlsFileNotFoundException.class)
     public ProblemDetail handleHlsFileNotFound(
-            HlsFileNotFoundException ex
-    ) {
+            HlsFileNotFoundException ex) {
 
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.NOT_FOUND,
@@ -114,8 +114,7 @@ public class GlobalExceptionHandler
 
     @ExceptionHandler(VideoNotReadyException.class)
     public ProblemDetail handleVideoNotReady(
-            VideoNotReadyException ex
-    ) {
+            VideoNotReadyException ex) {
 
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.CONFLICT,
@@ -123,6 +122,20 @@ public class GlobalExceptionHandler
         );
 
         problem.setTitle("Video Not Ready");
+
+        return problem;
+    }
+
+    @ExceptionHandler(InvalidVideoException.class)
+    public ProblemDetail handleInvalidVideo(
+            InvalidVideoException ex) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                ex.getMessage()
+        );
+
+        problem.setTitle("Invalid Video File");
 
         return problem;
     }

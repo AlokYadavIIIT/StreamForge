@@ -35,6 +35,9 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.StreamForge.StreamForge.validation.VideoValidator;
+import com.StreamForge.StreamForge.exception.InvalidVideoException;
+
 @ExtendWith(MockitoExtension.class)
 class VideoServiceTests {
 
@@ -50,6 +53,9 @@ class VideoServiceTests {
     @Mock
     private Runnable rollback;
 
+    @Mock
+    private VideoValidator videoValidator;
+
     private VideoService videoService;
 
     private static final String KEY =
@@ -60,7 +66,8 @@ class VideoServiceTests {
         videoService = new VideoService(
                 videoRepository,
                 storageService,
-                new TestTransactionManager(commit, rollback)
+                new TestTransactionManager(commit, rollback),
+                videoValidator
         );
     }
 
@@ -132,7 +139,8 @@ class VideoServiceTests {
     @Test
     void shouldUploadVideoSuccessfully() throws IOException {
 
-        // Arrange
+        MockMultipartFile file = createFile();
+
         when(storageService.store(
                 any(InputStream.class), eq("mp4")))
                 .thenReturn(KEY);
@@ -140,21 +148,22 @@ class VideoServiceTests {
         when(videoRepository.saveAndFlush(any(Video.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        // Act
         VideoResponse response =
-                videoService.uploadVideo(createRequest(), createFile());
+                videoService.uploadVideo(createRequest(), file);
 
-        // Assert
         assertNotNull(response.id());
-
         assertEquals("Java Tutorial", response.title());
-
         assertEquals("UPLOADED", String.valueOf(response.status()));
-
         assertEquals(Long.valueOf(4), response.fileSize());
 
         InOrder order = inOrder(
-                storageService, videoRepository, commit);
+                videoValidator,
+                storageService,
+                videoRepository,
+                commit
+        );
+
+        order.verify(videoValidator).validate(file);
 
         order.verify(storageService)
                 .store(any(InputStream.class), eq("mp4"));
@@ -177,13 +186,23 @@ class VideoServiceTests {
                 new byte[0]
         );
 
+        doThrow(new InvalidVideoException(
+                "Video file must not be empty"))
+                .when(videoValidator)
+                .validate(emptyFile);
+
         assertThrows(
-                InvalidVideoRequestException.class,
+                InvalidVideoException.class,
                 () -> videoService.uploadVideo(
                         createRequest(), emptyFile)
         );
 
-        verifyNoInteractions(videoRepository, storageService);
+        verify(videoValidator).validate(emptyFile);
+
+        verifyNoInteractions(
+                videoRepository,
+                storageService
+        );
     }
 
     @Test
