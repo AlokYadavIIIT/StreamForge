@@ -70,7 +70,7 @@ public class FFmpegVideoProcessingService
                 .toAbsolutePath()
                 .normalize();
 
-        Path playlistPath = output.resolve("playlist.m3u8");
+        Path playlistPath = output.resolve("index.m3u8");
         Path logFile = output.resolve("ffmpeg.log");
 
         Process process = null;
@@ -200,7 +200,7 @@ public class FFmpegVideoProcessingService
                         "segment_%03d.ts").toString(),
 
                 outputDirectory.resolve(
-                        "playlist.m3u8").toString()
+                        "index.m3u8").toString()
         );
     }
 

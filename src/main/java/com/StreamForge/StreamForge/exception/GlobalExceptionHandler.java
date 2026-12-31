@@ -97,19 +97,6 @@ public class GlobalExceptionHandler
                 ex, problem, headers, status, request
         );
     }
-    @ExceptionHandler(InvalidVideoException.class)
-    public ProblemDetail handleInvalidVideo(
-            InvalidVideoException ex) {
-
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                HttpStatus.BAD_REQUEST,
-                ex.getMessage()
-        );
-
-        problem.setTitle("Invalid Video File");
-
-        return problem;
-    }
 
     @ExceptionHandler(HlsFileNotFoundException.class)
     public ProblemDetail handleHlsFileNotFound(
@@ -135,6 +122,20 @@ public class GlobalExceptionHandler
         );
 
         problem.setTitle("Video Not Ready");
+
+        return problem;
+    }
+
+    @ExceptionHandler(InvalidVideoException.class)
+    public ProblemDetail handleInvalidVideo(
+            InvalidVideoException ex) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                ex.getMessage()
+        );
+
+        problem.setTitle("Invalid Video File");
 
         return problem;
     }

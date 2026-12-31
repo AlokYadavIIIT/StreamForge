@@ -95,7 +95,7 @@ Example:
 
 ```text
 attempt-1/
-├── playlist.m3u8
+├── index.m3u8
 ├── segment_000.ts
 ├── segment_001.ts
 ├── segment_002.ts
@@ -127,10 +127,10 @@ ffmpeg -hide_banner -n -i input.mp4 `
   -hls_segment_type mpegts `
   -hls_flags independent_segments `
   -hls_segment_filename "output/segment_%03d.ts" `
-  output/playlist.m3u8
+  output/index.m3u8
 ```
 
-Open the generated playlist.m3u8 using VLC Media Player
+Open the generated index.m3u8 using VLC Media Player
 to verify local playback.
 
 ### Automated Testing

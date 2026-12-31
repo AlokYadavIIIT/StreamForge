@@ -48,7 +48,7 @@ class FFmpegVideoProcessingServiceTests {
 
         // Assert
         assertEquals(
-                output.resolve("playlist.m3u8"),
+                output.resolve("index.m3u8"),
                 playlist);
 
         assertTrue(Files.isRegularFile(playlist));
