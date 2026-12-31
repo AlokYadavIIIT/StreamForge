@@ -45,7 +45,7 @@ class VideoMapperTests {
         VideoResponse response = VideoMapper.toResponse(video);
 
         assertEquals(
-                "/videos/" + id + "/stream",
+                "/api/videos/" + id + "/hls/index.m3u8",
                 response.playbackUrl()
         );
     }

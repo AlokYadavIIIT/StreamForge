@@ -11,13 +11,9 @@ public final class VideoMapper {
 
     public static VideoResponse toResponse(Video video) {
 
-        String playbackUrl = null;
-
-        if (video.getStatus() == VideoStatus.READY) {
-            playbackUrl = "/videos/"
-                    + video.getId()
-                    + "/stream";
-        }
+        String playbackUrl = video.getStatus() == VideoStatus.READY
+                ? "/api/videos/" + video.getId() + "/hls/index.m3u8"
+                : null;
 
         return new VideoResponse(
                 video.getId(),
