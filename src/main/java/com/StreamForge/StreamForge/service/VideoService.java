@@ -2,48 +2,40 @@ package com.StreamForge.StreamForge.service;
 
 import com.StreamForge.StreamForge.repository.VideoRepository;
 import com.StreamForge.StreamForge.storage.StorageService;
-import org.springframework.stereotype.Service;
+import com.StreamForge.StreamForge.validation.VideoValidator;
 
 import com.StreamForge.StreamForge.dto.request.VideoRequest;
-import com.StreamForge.StreamForge.entity.Video;
-import com.StreamForge.StreamForge.exception.StorageException;
-
-import org.springframework.web.multipart.MultipartFile;
-
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.Locale;
-
 import com.StreamForge.StreamForge.dto.response.VideoResponse;
+import com.StreamForge.StreamForge.dto.response.VideoPageResponse;
+
+import com.StreamForge.StreamForge.entity.Video;
 import com.StreamForge.StreamForge.mapper.VideoMapper;
+
+import com.StreamForge.StreamForge.exception.StorageException;
+import com.StreamForge.StreamForge.exception.VideoNotFoundException;
+import com.StreamForge.StreamForge.exception.InvalidVideoRequestException;
+
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.util.List;
-
-import java.util.UUID;
-import com.StreamForge.StreamForge.exception.VideoNotFoundException;
-
-import org.springframework.transaction.annotation.Transactional;
-
-import com.StreamForge.StreamForge.dto.response.VideoPageResponse;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 
-import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-import com.StreamForge.StreamForge.exception.InvalidVideoRequestException;
-
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.UUID;
 import java.util.Set;
 
 @Service
@@ -51,14 +43,11 @@ public class VideoService {
 
     private final VideoRepository videoRepository;
     private final StorageService storageService;
-
+    private final VideoValidator videoValidator;
     private final TransactionTemplate transactionTemplate;
 
     private static final Logger log =
             LoggerFactory.getLogger(VideoService.class);
-
-    private static final Set<String> ALLOWED_SORT_FIELDS =
-            Set.of("createdAt", "updatedAt", "title");
 
     private static final Set<String> allowedSortFields = Set.of(
             "id",
@@ -72,10 +61,12 @@ public class VideoService {
     public VideoService(
             VideoRepository videoRepository,
             StorageService storageService,
-            PlatformTransactionManager transactionManager
+            PlatformTransactionManager transactionManager,
+            VideoValidator videoValidator
     ) {
         this.videoRepository = videoRepository;
         this.storageService = storageService;
+        this.videoValidator = videoValidator;
 
         this.transactionTemplate =
                 new TransactionTemplate(transactionManager);
@@ -87,32 +78,15 @@ public class VideoService {
 
     private String validateFile(MultipartFile file) {
 
-
-        if (file == null || file.isEmpty()) {
-            throw new InvalidVideoRequestException(
-                    "Video file cannot be empty");
-        }
+        videoValidator.validate(file);
 
         String filename = file.getOriginalFilename();
 
-        if (filename == null || filename.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Invalid filename"
-            );
-        }
-
         filename = filename.replace('\\', '/');
 
-        filename = filename.substring(
+        return filename.substring(
                 filename.lastIndexOf('/') + 1
         );
-
-        if (!"video/mp4".equals(file.getContentType())) {
-            throw new InvalidVideoRequestException(
-                    "Only MP4 videos are supported");
-        }
-
-        return filename;
     }
 
     private Video prepareUploadedVideo(
@@ -168,6 +142,7 @@ public class VideoService {
     private void deleteAfterRollback(String storageKey) {
 
         try {
+
             storageService.delete(storageKey);
 
         } catch (IOException e) {
@@ -200,7 +175,9 @@ public class VideoService {
                                 new TransactionSynchronization() {
 
                                     @Override
-                                    public void afterCompletion(int completionStatus) {
+                                    public void afterCompletion(
+                                            int completionStatus
+                                    ) {
 
                                         if (completionStatus == STATUS_ROLLED_BACK) {
 
@@ -237,33 +214,39 @@ public class VideoService {
             int page,
             int size,
             String sortBy,
-            String direction) {
+            String direction
+    ) {
 
         if (page < 0) {
             throw new InvalidVideoRequestException(
-                    "Page number cannot be negative");
+                    "Page number cannot be negative"
+            );
         }
 
         if (size <= 0) {
             throw new InvalidVideoRequestException(
-                    "Page size must be greater than zero");
+                    "Page size must be greater than zero"
+            );
         }
 
         if (size > 100) {
             throw new InvalidVideoRequestException(
-                    "Page size cannot exceed 100");
+                    "Page size cannot exceed 100"
+            );
         }
 
         if (!allowedSortFields.contains(sortBy)) {
             throw new InvalidVideoRequestException(
-                    "Invalid sorting field: " + sortBy);
+                    "Invalid sorting field: " + sortBy
+            );
         }
 
         if (!"asc".equalsIgnoreCase(direction)
                 && !"desc".equalsIgnoreCase(direction)) {
 
             throw new InvalidVideoRequestException(
-                    "Sort direction must be asc or desc");
+                    "Sort direction must be asc or desc"
+            );
         }
 
         Sort.Direction sortDirection =
@@ -298,7 +281,10 @@ public class VideoService {
     }
 
     @Transactional
-    public VideoResponse updateVideo(UUID id, VideoRequest request) {
+    public VideoResponse updateVideo(
+            UUID id,
+            VideoRequest request
+    ) {
 
         Video video = videoRepository.findById(id)
                 .orElseThrow(() -> new VideoNotFoundException(id));
@@ -328,6 +314,7 @@ public class VideoService {
         });
 
         try {
+
             storageService.delete(storageKey);
 
         } catch (IOException e) {
@@ -339,5 +326,4 @@ public class VideoService {
             );
         }
     }
-
 }

@@ -6,6 +6,7 @@ import com.StreamForge.StreamForge.entity.Video;
 import com.StreamForge.StreamForge.enums.VideoStatus;
 import com.StreamForge.StreamForge.repository.VideoRepository;
 import com.StreamForge.StreamForge.storage.LocalStorageService;
+import com.StreamForge.StreamForge.validation.VideoValidator;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -29,6 +30,9 @@ class VideoUploadIntegrationTests {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
+    @Autowired
+    private VideoValidator videoValidator;
+
     @TempDir
     Path tempDir;
 
@@ -39,17 +43,29 @@ class VideoUploadIntegrationTests {
         VideoService videoService = new VideoService(
                 videoRepository,
                 new LocalStorageService(tempDir.toString()),
-                transactionManager
+                transactionManager,
+                videoValidator
         );
 
-        VideoRequest request =
-                new VideoRequest("Test Video", "Test description");
+        VideoRequest request = new VideoRequest(
+                "Test Video",
+                "Test description"
+        );
+
+        byte[] mp4Header = {
+                0, 0, 0, 24,
+                'f', 't', 'y', 'p',
+                'i', 's', 'o', 'm',
+                0, 0, 2, 0,
+                'i', 's', 'o', 'm',
+                'm', 'p', '4', '2'
+        };
 
         MockMultipartFile file = new MockMultipartFile(
                 "file",
                 "test.mp4",
                 "video/mp4",
-                new byte[]{10, 20, 30, 40}
+                mp4Header
         );
 
         VideoResponse response =
@@ -68,11 +84,20 @@ class VideoUploadIntegrationTests {
                     saved.getStatus()
             );
 
-            assertEquals(4L, saved.getFileSize());
+            assertEquals(
+                    Long.valueOf(mp4Header.length),
+                    saved.getFileSize()
+            );
 
-            assertTrue(Files.exists(
-                    tempDir.resolve(saved.getStorageKey())
-            ));
+            Path storedFile =
+                    tempDir.resolve(saved.getStorageKey());
+
+            assertTrue(Files.isRegularFile(storedFile));
+
+            assertArrayEquals(
+                    mp4Header,
+                    Files.readAllBytes(storedFile)
+            );
 
         } finally {
 
