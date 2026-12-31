@@ -97,4 +97,18 @@ public class GlobalExceptionHandler
                 ex, problem, headers, status, request
         );
     }
+
+    @ExceptionHandler(InvalidVideoException.class)
+    public ProblemDetail handleInvalidVideo(
+            InvalidVideoException ex) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                ex.getMessage()
+        );
+
+        problem.setTitle("Invalid Video File");
+
+        return problem;
+    }
 }
