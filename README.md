@@ -225,3 +225,109 @@ GET /api/videos/{videoId}/hls/index.m3u8
 - Automatic recovery of stuck processing jobs is pending.
 - Processed HLS file cleanup after video deletion is pending.
 - Distributed processing with message queues is pending.
+
+
+## Video Processing Reliability and Recovery
+
+StreamForge implements lease-based video processing, automatic retries,
+worker failure recovery and isolated HLS output generation.
+
+### Processing Lifecycle
+
+- UPLOADING — Video upload is in progress.
+- UPLOADED — Video is waiting for processing or retry.
+- PROCESSING — A worker owns an active processing attempt.
+- READY — HLS output is available for playback.
+- FAILED — Processing failed permanently or exhausted its retry budget.
+
+### Reliability Features
+
+- Atomic video claiming using conditional database updates.
+- Unique processing attempt IDs.
+- Time-limited processing leases.
+- Automatic heartbeat-based lease renewal.
+- Ownership validation before database updates.
+- Automatic retries with exponential backoff.
+- Classification of retryable and permanent failures.
+- Expired lease recovery using PostgreSQL row locking.
+- Attempt-specific HLS output isolation.
+- Scheduled cleanup of abandoned processing attempts.
+
+### HLS Storage Structure
+
+```text
+processed/
+    {videoId}/
+        {attemptId}/
+            index.m3u8
+            segment_000.ts
+            segment_001.ts
+```
+
+The database stores the successfully published playlist key.
+Playback requests resolve files using that key.
+
+Existing legacy HLS directories remain supported.
+
+### Playback Endpoints
+
+```http
+GET /api/videos/{videoId}/hls/index.m3u8
+GET /api/videos/{videoId}/hls/segment_000.ts
+```
+
+### Database Migration
+
+Apply the database migrations in order when setting up a new database.
+
+1. db/schema/001_create_videos.sql
+2. db/schema/002_add_video_metadata.sql
+3. db/schema/003_add_processing_recovery.sql
+
+Recovery-related columns include:
+
+- processing_attempt_id
+- lease_until
+- retry_count
+- next_retry_at
+- last_error
+
+### Worker Crash Recovery
+
+The recovery scheduler periodically identifies expired processing leases.
+
+Eligible videos are scheduled for another processing attempt according
+to the configured retry policy. Videos that exhaust their retry budget
+transition to FAILED.
+
+Stale workers cannot complete a newer processing attempt.
+
+### Abandoned Output Cleanup
+
+Cleanup supports configurable retention periods and dry-run mode.
+
+Published output, active processing attempts, recent files and
+unrecognized directory structures are protected from cleanup.
+
+Keep dry-run enabled until cleanup candidates have been reviewed.
+
+### Running Tests
+
+Windows PowerShell:
+
+```powershell
+.\mvnw.cmd clean test
+```
+
+Linux and macOS:
+
+```bash
+./mvnw clean test
+```
+
+### Known Limitations
+
+- Processing uses local filesystem storage.
+- Cleanup skips output directories whose database records are missing.
+- Filesystem operations cannot be rolled back by database transactions.
+- Processing and recovery currently use database polling.

@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class FFprobeVideoMetadataService
@@ -35,6 +36,7 @@ public class FFprobeVideoMetadataService
     private final JsonMapper jsonMapper;
 
     public FFprobeVideoMetadataService(
+
             @Value("${app.metadata.ffprobe-path}")
             String ffprobePath,
 
@@ -84,7 +86,8 @@ public class FFprobeVideoMetadataService
             // 2. Create temporary JSON output file
 
             jsonFile = Files.createTempFile(
-                    "streamforge-ffprobe-", ".json"
+                    "streamforge-ffprobe-",
+                    ".json"
             );
 
             // 3. Build FFprobe command
@@ -97,15 +100,18 @@ public class FFprobeVideoMetadataService
                     "format=duration:stream=codec_name,width,height",
                     "-of", "json",
                     inputPath.toAbsolutePath()
-                            .normalize().toString()
+                            .normalize()
+                            .toString()
             );
 
             // 4. Start FFprobe
 
             process = startProbe(command, jsonFile);
 
-            log.info("FFprobe process started. PID: {}",
-                    process.pid());
+            log.info(
+                    "FFprobe process started. PID: {}",
+                    process.pid()
+            );
 
             // 5. Wait with timeout
 
@@ -115,8 +121,14 @@ public class FFprobeVideoMetadataService
             );
 
             if (!completed) {
+
                 throw new VideoMetadataExtractionException(
-                        "FFprobe execution timed out"
+                        "FFprobe execution timed out",
+                        new TimeoutException(
+                                "FFprobe exceeded "
+                                        + timeoutSeconds
+                                        + " seconds"
+                        )
                 );
             }
 
@@ -124,8 +136,10 @@ public class FFprobeVideoMetadataService
 
             if (process.exitValue() != 0) {
 
-                log.warn("FFprobe exited with code {}",
-                        process.exitValue());
+                log.warn(
+                        "FFprobe exited with code {}",
+                        process.exitValue()
+                );
 
                 throw new VideoMetadataExtractionException(
                         "FFprobe failed to extract metadata"
@@ -154,7 +168,8 @@ public class FFprobeVideoMetadataService
         } catch (IOException ex) {
 
             throw new VideoMetadataExtractionException(
-                    "Unable to execute FFprobe", ex
+                    "Unable to execute FFprobe",
+                    ex
             );
 
         } catch (InterruptedException ex) {
@@ -162,7 +177,8 @@ public class FFprobeVideoMetadataService
             interrupted = true;
 
             throw new VideoMetadataExtractionException(
-                    "Metadata extraction was interrupted", ex
+                    "Metadata extraction was interrupted",
+                    ex
             );
 
         } finally {
@@ -174,8 +190,11 @@ public class FFprobeVideoMetadataService
                 process.destroyForcibly();
 
                 try {
+
                     process.waitFor(5, TimeUnit.SECONDS);
+
                 } catch (InterruptedException ex) {
+
                     interrupted = true;
                 }
             }
@@ -185,8 +204,11 @@ public class FFprobeVideoMetadataService
             if (jsonFile != null) {
 
                 try {
+
                     Files.deleteIfExists(jsonFile);
+
                 } catch (IOException ex) {
+
                     log.warn(
                             "Unable to delete temporary FFprobe output",
                             ex
@@ -208,7 +230,8 @@ public class FFprobeVideoMetadataService
 
             JsonNode root = jsonMapper.readTree(json);
 
-            JsonNode stream = root.path("streams").path(0);
+            JsonNode stream =
+                    root.path("streams").path(0);
 
             JsonNode durationNode =
                     root.path("format").path("duration");
@@ -281,7 +304,8 @@ public class FFprobeVideoMetadataService
         } catch (RuntimeException ex) {
 
             throw new VideoMetadataExtractionException(
-                    "Unable to parse FFprobe metadata", ex
+                    "Unable to parse FFprobe metadata",
+                    ex
             );
         }
     }
@@ -296,5 +320,4 @@ public class FFprobeVideoMetadataService
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
     }
-
 }
