@@ -38,6 +38,9 @@ import java.io.InputStream;
 import java.util.UUID;
 import java.util.Set;
 
+import com.StreamForge.StreamForge.enums.VideoStatus;
+import com.StreamForge.StreamForge.exception.VideoProcessingConflictException;
+
 @Service
 public class VideoService {
 
@@ -286,7 +289,7 @@ public class VideoService {
             VideoRequest request
     ) {
 
-        Video video = videoRepository.findById(id)
+        Video video = videoRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new VideoNotFoundException(id));
 
         video.updateMetadata(
@@ -303,8 +306,15 @@ public class VideoService {
 
         String storageKey = transactionTemplate.execute(status -> {
 
-            Video video = videoRepository.findById(id)
+            Video video = videoRepository.findByIdForUpdate(id)
                     .orElseThrow(() -> new VideoNotFoundException(id));
+
+            if (video.getStatus() == VideoStatus.PROCESSING) {
+
+                throw new VideoProcessingConflictException(
+                        "Cannot delete a video while it is processing"
+                );
+            }
 
             String key = video.getStorageKey();
 
@@ -326,4 +336,6 @@ public class VideoService {
             );
         }
     }
+
+
 }

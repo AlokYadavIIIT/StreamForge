@@ -62,6 +62,15 @@ public class Video implements Persistable<UUID> {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    @Column(name = "width")
+    private Integer width;
+
+    @Column(name = "height")
+    private Integer height;
+
+    @Column(name = "video_codec", length = 100)
+    private String videoCodec;
+
     protected Video() {
     }
 
@@ -109,6 +118,18 @@ public class Video implements Persistable<UUID> {
 
     public VideoStatus getStatus() {
         return status;
+    }
+
+    public Integer getWidth() {
+        return width;
+    }
+
+    public Integer getHeight() {
+        return height;
+    }
+
+    public String getVideoCodec() {
+        return videoCodec;
     }
 
     @PrePersist
@@ -168,5 +189,91 @@ public class Video implements Persistable<UUID> {
         this.title = title;
         this.description = description;
     }
+
+    public void applyVideoMetadata(
+            long durationMillis,
+            int width,
+            int height,
+            String videoCodec
+    ) {
+
+        if (durationMillis <= 0
+                || width <= 0
+                || height <= 0
+                || videoCodec == null
+                || videoCodec.isBlank()
+                || videoCodec.trim().length() > 100) {
+
+            throw new IllegalArgumentException(
+                    "Invalid video metadata"
+            );
+        }
+
+        this.duration = durationMillis;
+        this.width = width;
+        this.height = height;
+        this.videoCodec = videoCodec.trim();
+    }
+
+    public void markProcessing() {
+
+        if (this.status != VideoStatus.UPLOADED) {
+
+            throw new IllegalStateException(
+                    "Only uploaded videos can start processing"
+            );
+        }
+
+        this.status = VideoStatus.PROCESSING;
+    }
+
+    public void markReady(
+            String playlistKey,
+            long durationMillis,
+            int width,
+            int height,
+            String videoCodec
+    ) {
+
+        if (this.status != VideoStatus.PROCESSING) {
+
+            throw new IllegalStateException(
+                    "Only processing videos can become ready"
+            );
+        }
+
+        String expectedKey =
+                this.id + "/index.m3u8";
+
+        if (!expectedKey.equals(playlistKey)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid HLS playlist key"
+            );
+        }
+
+        applyVideoMetadata(
+                durationMillis,
+                width,
+                height,
+                videoCodec
+        );
+
+        this.hlsPlaylistKey = playlistKey;
+        this.status = VideoStatus.READY;
+    }
+
+    public void markFailed() {
+
+        if (this.status != VideoStatus.PROCESSING) {
+
+            throw new IllegalStateException(
+                    "Only processing videos can be marked failed"
+            );
+        }
+
+        this.status = VideoStatus.FAILED;
+    }
+
 
 }

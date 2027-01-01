@@ -169,3 +169,59 @@ The original uploaded video is not deleted.
 - No message queue or distributed worker integration
 - Not yet connected to the video upload workflow
 - Cleanup following an unexpected JVM crash is not implemented
+
+## Automatic Video Processing and Metadata Extraction
+
+StreamForge supports automatic video processing using FFprobe, FFmpeg, PostgreSQL and Spring Scheduler.
+
+### Database migration
+
+Apply `db/schema/002_add_video_metadata.sql` once after the initial database schema has been created.
+
+### Configuration
+
+| Environment variable | Default |
+|---|---|
+| `FFPROBE_PATH` | ffprobe |
+| `FFPROBE_TIMEOUT_SECONDS` | 30 |
+| `FFMPEG_PATH` | ffmpeg |
+| `FFMPEG_TIMEOUT_SECONDS` | 300 |
+| `AUTO_PROCESSING_ENABLED` | false |
+| `PROCESSING_POLL_DELAY_MS` | 2000 |
+
+### Enable automatic processing
+
+```powershell
+$env:AUTO_PROCESSING_ENABLED="true"
+.\mvnw.cmd spring-boot:run
+```
+
+### Video lifecycle
+
+UPLOADING → UPLOADED → PROCESSING → READY
+
+Processing failures result in FAILED status.
+
+### HLS playback
+
+```http
+GET /api/videos/{videoId}/hls/index.m3u8
+```
+
+### Verification
+
+- FFprobe metadata extraction.
+- Atomic video claiming.
+- Transactional lifecycle management.
+- FFmpeg HLS generation.
+- Automatic background processing.
+- Successful end-to-end playback using VLC.
+- 116 automated tests: 115 passed, 1 skipped, 0 failures, 0 errors.
+
+### Known limitations
+
+- Local filesystem storage.
+- Single-rendition HLS output.
+- Automatic recovery of stuck processing jobs is pending.
+- Processed HLS file cleanup after video deletion is pending.
+- Distributed processing with message queues is pending.
