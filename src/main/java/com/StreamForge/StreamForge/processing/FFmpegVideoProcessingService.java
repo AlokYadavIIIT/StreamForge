@@ -18,7 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
-
+import java.util.concurrent.TimeoutException;
 @Service
 public class FFmpegVideoProcessingService
         implements VideoProcessingService {
@@ -101,7 +101,11 @@ public class FFmpegVideoProcessingService
             if (!completed) {
 
                 throw new VideoProcessingException(
-                        "Video processing timed out");
+                        "Video processing timed out",
+                        new TimeoutException(
+                                "FFmpeg exceeded " + timeoutSeconds + " seconds"
+                        )
+                );
             }
 
             int exitCode = process.exitValue();

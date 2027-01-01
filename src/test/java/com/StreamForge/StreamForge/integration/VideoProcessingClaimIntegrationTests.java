@@ -1,42 +1,40 @@
 package com.StreamForge.StreamForge.integration;
 
-import com.StreamForge.StreamForge.processing.VideoProcessingStateService;
-
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.AfterEach;
-
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
-
-import java.util.UUID;
-import java.util.concurrent.*;
-
-import static org.junit.jupiter.api.Assertions.*;
-
-import com.StreamForge.StreamForge.metadata.VideoMetadata;
-
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
-
-import java.util.Map;
-
 import com.StreamForge.StreamForge.controller.VideoController;
 import com.StreamForge.StreamForge.exception.GlobalExceptionHandler;
+import com.StreamForge.StreamForge.metadata.VideoMetadata;
+import com.StreamForge.StreamForge.processing.VideoProcessingStateService;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
+import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "app.processing.auto-enabled=false",
+        "app.processing.lease-duration-seconds=300"
+})
 class VideoProcessingClaimIntegrationTests {
 
     @Autowired
@@ -48,13 +46,13 @@ class VideoProcessingClaimIntegrationTests {
     @Autowired
     private PlatformTransactionManager transactionManager;
 
-    private UUID videoId;
-
     @Autowired
     private VideoController videoController;
 
     @Value("${app.storage.location}")
     private String storageLocation;
+
+    private UUID videoId;
 
     @BeforeEach
     void setUp() {
@@ -96,6 +94,53 @@ class VideoProcessingClaimIntegrationTests {
         );
     }
 
+    private UUID claim() {
+
+        return stateService.claimVideo(videoId)
+                .orElseThrow(
+                        () -> new AssertionError(
+                                "Expected successful video claim"
+                        )
+                );
+    }
+
+    private void assertProcessingAttempt(UUID attemptId) {
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT status, processing_attempt_id, lease_until
+                FROM videos
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        assertEquals("PROCESSING", row.get("status"));
+
+        assertEquals(
+                attemptId,
+                row.get("processing_attempt_id")
+        );
+
+        assertNotNull(row.get("lease_until"));
+    }
+
+    private void assertLeaseReleased() {
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT processing_attempt_id,
+                       lease_until,
+                       next_retry_at
+                FROM videos
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        assertNull(row.get("processing_attempt_id"));
+        assertNull(row.get("lease_until"));
+        assertNull(row.get("next_retry_at"));
+    }
+
     @Test
     void shouldAllowOnlyOneConcurrentWorkerToClaimVideo()
             throws Exception {
@@ -111,7 +156,7 @@ class VideoProcessingClaimIntegrationTests {
 
         try {
 
-            Callable<Boolean> worker = () -> {
+            Callable<Optional<UUID>> worker = () -> {
 
                 readyLatch.countDown();
 
@@ -120,10 +165,10 @@ class VideoProcessingClaimIntegrationTests {
                 return stateService.claimVideo(videoId);
             };
 
-            Future<Boolean> workerA =
+            Future<Optional<UUID>> workerA =
                     executor.submit(worker);
 
-            Future<Boolean> workerB =
+            Future<Optional<UUID>> workerB =
                     executor.submit(worker);
 
             assertTrue(
@@ -132,29 +177,26 @@ class VideoProcessingClaimIntegrationTests {
 
             startLatch.countDown();
 
-            boolean resultA =
+            Optional<UUID> resultA =
                     workerA.get(15, TimeUnit.SECONDS);
 
-            boolean resultB =
+            Optional<UUID> resultB =
                     workerB.get(15, TimeUnit.SECONDS);
 
-            // Exactly one worker must succeed
-
-            assertNotEquals(resultA, resultB);
-
-            // Verify final database status
-
-            String status = jdbcTemplate.queryForObject(
-                    "SELECT status FROM videos WHERE id = ?",
-                    String.class,
-                    videoId
+            assertNotEquals(
+                    resultA.isPresent(),
+                    resultB.isPresent()
             );
 
-            assertEquals("PROCESSING", status);
+            UUID winner = resultA
+                    .or(() -> resultB)
+                    .orElseThrow();
 
-            // Another claim must be rejected
+            assertProcessingAttempt(winner);
 
-            assertFalse(stateService.claimVideo(videoId));
+            assertTrue(
+                    stateService.claimVideo(videoId).isEmpty()
+            );
 
         } finally {
 
@@ -172,7 +214,7 @@ class VideoProcessingClaimIntegrationTests {
     @Test
     void shouldPersistMetadataAndMarkVideoReady() {
 
-        assertTrue(stateService.claimVideo(videoId));
+        UUID attemptId = claim();
 
         VideoMetadata metadata = new VideoMetadata(
                 15600L,
@@ -183,16 +225,17 @@ class VideoProcessingClaimIntegrationTests {
 
         stateService.completeVideo(
                 videoId,
+                attemptId,
                 videoId + "/index.m3u8",
                 metadata
         );
 
         Map<String, Object> row = jdbcTemplate.queryForMap("""
-            SELECT status, duration, width, height,
-                   video_codec, hls_playlist_key
-            FROM videos
-            WHERE id = ?
-            """,
+                SELECT status, duration, width, height,
+                       video_codec, hls_playlist_key
+                FROM videos
+                WHERE id = ?
+                """,
                 videoId
         );
 
@@ -203,14 +246,16 @@ class VideoProcessingClaimIntegrationTests {
         assertEquals("h264", row.get("video_codec"));
 
         assertEquals(
-                videoId + "/index.m3u8",
+                videoId + "/" + attemptId + "/index.m3u8",
                 row.get("hls_playlist_key")
         );
-
-        // A completed video must not become FAILED
+        assertLeaseReleased();
 
         assertFalse(
-                stateService.failVideoIfProcessing(videoId)
+                stateService.failVideoIfProcessing(
+                        videoId,
+                        attemptId
+                )
         );
 
         assertEquals(
@@ -226,10 +271,13 @@ class VideoProcessingClaimIntegrationTests {
     @Test
     void shouldMarkProcessingVideoAsFailed() {
 
-        assertTrue(stateService.claimVideo(videoId));
+        UUID attemptId = claim();
 
         assertTrue(
-                stateService.failVideoIfProcessing(videoId)
+                stateService.failVideoIfProcessing(
+                        videoId,
+                        attemptId
+                )
         );
 
         String status = jdbcTemplate.queryForObject(
@@ -240,13 +288,20 @@ class VideoProcessingClaimIntegrationTests {
 
         assertEquals("FAILED", status);
 
+        assertLeaseReleased();
+
         assertFalse(
-                stateService.failVideoIfProcessing(videoId)
+                stateService.failVideoIfProcessing(
+                        videoId,
+                        attemptId
+                )
         );
     }
 
     @Test
     void shouldRejectCompletionWithoutClaimingVideo() {
+
+        UUID attemptId = UUID.randomUUID();
 
         VideoMetadata metadata = new VideoMetadata(
                 3000L, 320, 240, "h264"
@@ -256,6 +311,7 @@ class VideoProcessingClaimIntegrationTests {
                 IllegalStateException.class,
                 () -> stateService.completeVideo(
                         videoId,
+                        attemptId,
                         videoId + "/index.m3u8",
                         metadata
                 )
@@ -274,7 +330,7 @@ class VideoProcessingClaimIntegrationTests {
     @Test
     void shouldRejectInvalidMetadata() {
 
-        assertTrue(stateService.claimVideo(videoId));
+        UUID attemptId = claim();
 
         VideoMetadata metadata = new VideoMetadata(
                 -3000L, 320, 240, "h264"
@@ -284,16 +340,18 @@ class VideoProcessingClaimIntegrationTests {
                 IllegalArgumentException.class,
                 () -> stateService.completeVideo(
                         videoId,
+                        attemptId,
                         videoId + "/index.m3u8",
                         metadata
                 )
         );
 
         Map<String, Object> row = jdbcTemplate.queryForMap("""
-            SELECT status, duration, width, height,
-                   video_codec, hls_playlist_key
-            FROM videos WHERE id = ?
-            """,
+                SELECT status, duration, width, height,
+                       video_codec, hls_playlist_key
+                FROM videos
+                WHERE id = ?
+                """,
                 videoId
         );
 
@@ -303,12 +361,14 @@ class VideoProcessingClaimIntegrationTests {
         assertNull(row.get("height"));
         assertNull(row.get("video_codec"));
         assertNull(row.get("hls_playlist_key"));
+
+        assertProcessingAttempt(attemptId);
     }
 
     @Test
     void shouldRollbackVideoCompletion() {
 
-        assertTrue(stateService.claimVideo(videoId));
+        UUID attemptId = claim();
 
         TransactionTemplate transactionTemplate =
                 new TransactionTemplate(transactionManager);
@@ -317,13 +377,14 @@ class VideoProcessingClaimIntegrationTests {
                 3000L, 320, 240, "h264"
         );
 
-        assertThrows(
+        IllegalStateException failure = assertThrows(
                 IllegalStateException.class,
                 () -> transactionTemplate.executeWithoutResult(
                         transaction -> {
 
                             stateService.completeVideo(
                                     videoId,
+                                    attemptId,
                                     videoId + "/index.m3u8",
                                     metadata
                             );
@@ -335,11 +396,17 @@ class VideoProcessingClaimIntegrationTests {
                 )
         );
 
+        assertEquals(
+                "Simulated transaction failure",
+                failure.getMessage()
+        );
+
         Map<String, Object> row = jdbcTemplate.queryForMap("""
-            SELECT status, duration, width, height,
-                   video_codec, hls_playlist_key
-            FROM videos WHERE id = ?
-            """,
+                SELECT status, duration, width, height,
+                       video_codec, hls_playlist_key
+                FROM videos
+                WHERE id = ?
+                """,
                 videoId
         );
 
@@ -349,6 +416,8 @@ class VideoProcessingClaimIntegrationTests {
         assertNull(row.get("height"));
         assertNull(row.get("video_codec"));
         assertNull(row.get("hls_playlist_key"));
+
+        assertProcessingAttempt(attemptId);
     }
 
     @Test
@@ -374,7 +443,7 @@ class VideoProcessingClaimIntegrationTests {
 
         try {
 
-            assertTrue(stateService.claimVideo(videoId));
+            UUID attemptId = claim();
 
             MockMvc mockMvc = MockMvcBuilders
                     .standaloneSetup(videoController)
@@ -391,13 +460,7 @@ class VideoProcessingClaimIntegrationTests {
                     .andExpect(jsonPath("$.title")
                             .value("Video Processing Conflict"));
 
-            String status = jdbcTemplate.queryForObject(
-                    "SELECT status FROM videos WHERE id = ?",
-                    String.class,
-                    videoId
-            );
-
-            assertEquals("PROCESSING", status);
+            assertProcessingAttempt(attemptId);
 
             assertTrue(Files.exists(originalFile));
 
@@ -407,4 +470,186 @@ class VideoProcessingClaimIntegrationTests {
         }
     }
 
+    @Test
+    void shouldRejectWrongAttemptWhileLeaseIsActive() {
+
+        UUID actualAttemptId = claim();
+
+        UUID wrongAttemptId = UUID.randomUUID();
+
+        VideoMetadata metadata = new VideoMetadata(
+                3000L, 320, 240, "h264"
+        );
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> stateService.completeVideo(
+                        videoId,
+                        wrongAttemptId,
+                        videoId + "/index.m3u8",
+                        metadata
+                )
+        );
+
+        assertFalse(
+                stateService.failVideoIfProcessing(
+                        videoId,
+                        wrongAttemptId
+                )
+        );
+
+        assertProcessingAttempt(actualAttemptId);
+    }
+
+    @Test
+    void shouldRejectExpiredOwnerWithoutWaiting() {
+
+        UUID attemptId = claim();
+
+        jdbcTemplate.update("""
+                UPDATE videos
+                SET lease_until =
+                    CURRENT_TIMESTAMP - INTERVAL '1 day'
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        VideoMetadata metadata = new VideoMetadata(
+                3000L, 320, 240, "h264"
+        );
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> stateService.completeVideo(
+                        videoId,
+                        attemptId,
+                        videoId + "/index.m3u8",
+                        metadata
+                )
+        );
+
+        assertFalse(
+                stateService.failVideoIfProcessing(
+                        videoId,
+                        attemptId
+                )
+        );
+
+        assertProcessingAttempt(attemptId);
+    }
+
+    @Test
+    void shouldRejectStaleWorkerAfterOwnershipChanges() {
+
+        UUID oldAttemptId = claim();
+
+        // Simulate recovery requeuing an abandoned video
+
+        jdbcTemplate.update("""
+                UPDATE videos
+                SET status = 'UPLOADED',
+                    processing_attempt_id = NULL,
+                    lease_until = NULL
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        UUID newAttemptId = claim();
+
+        assertNotEquals(oldAttemptId, newAttemptId);
+
+        VideoMetadata metadata = new VideoMetadata(
+                3000L, 320, 240, "h264"
+        );
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> stateService.completeVideo(
+                        videoId,
+                        oldAttemptId,
+                        videoId + "/index.m3u8",
+                        metadata
+                )
+        );
+
+        assertFalse(
+                stateService.failVideoIfProcessing(
+                        videoId,
+                        oldAttemptId
+                )
+        );
+
+        assertProcessingAttempt(newAttemptId);
+
+        stateService.completeVideo(
+                videoId,
+                newAttemptId,
+                videoId + "/index.m3u8",
+                metadata
+        );
+
+        assertEquals(
+                "READY",
+                jdbcTemplate.queryForObject(
+                        "SELECT status FROM videos WHERE id = ?",
+                        String.class,
+                        videoId
+                )
+        );
+
+        assertLeaseReleased();
+    }
+
+    @Test
+    void shouldBlockEarlyRetryAndClearDueRetryTimeOnClaim() {
+
+        jdbcTemplate.update("""
+                UPDATE videos
+                SET next_retry_at =
+                    CURRENT_TIMESTAMP + INTERVAL '1 day',
+                    retry_count = 1
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        assertTrue(
+                stateService.claimVideo(videoId).isEmpty()
+        );
+
+        assertEquals(
+                "UPLOADED",
+                jdbcTemplate.queryForObject(
+                        "SELECT status FROM videos WHERE id = ?",
+                        String.class,
+                        videoId
+                )
+        );
+
+        jdbcTemplate.update("""
+                UPDATE videos
+                SET next_retry_at =
+                    CURRENT_TIMESTAMP - INTERVAL '1 day'
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        UUID attemptId = claim();
+
+        assertProcessingAttempt(attemptId);
+
+        Map<String, Object> row = jdbcTemplate.queryForMap("""
+                SELECT next_retry_at, retry_count
+                FROM videos
+                WHERE id = ?
+                """,
+                videoId
+        );
+
+        assertNull(row.get("next_retry_at"));
+        assertEquals(1, row.get("retry_count"));
+    }
 }

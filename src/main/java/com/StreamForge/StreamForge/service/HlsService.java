@@ -80,16 +80,37 @@ public class HlsService {
         }
     }
 
-    private Path resolveFile(UUID videoId, String filename) {
+    private Path resolveFile(UUID videoId, String key, String filename) {
 
         validateFilename(filename);
 
         Path videoDirectory = resolveVideoDirectory(videoId);
 
-        Path filePath = videoDirectory.resolve(filename)
+        String prefix = videoId + "/";
+        String suffix = "/index.m3u8";
+        Path directory = videoDirectory;
+
+        // Older READY rows may have a null key or the original flat layout.
+        if (key != null && !key.equals(prefix + "index.m3u8")) {
+            if (!key.startsWith(prefix) || !key.endsWith(suffix)
+                    || key.length() != prefix.length() + 36 + suffix.length()) {
+                throw new InvalidVideoRequestException("Invalid stored HLS key");
+            }
+            String attempt = key.substring(prefix.length(), prefix.length() + 36);
+            try {
+                if (!UUID.fromString(attempt).toString().equals(attempt)) {
+                    throw new IllegalArgumentException();
+                }
+            } catch (IllegalArgumentException ex) {
+                throw new InvalidVideoRequestException("Invalid HLS attempt ID");
+            }
+            directory = videoDirectory.resolve(attempt);
+        }
+
+        Path filePath = directory.resolve(filename)
                 .normalize();
 
-        if (!filePath.startsWith(videoDirectory)) {
+        if (!filePath.startsWith(directory)) {
             throw new InvalidVideoRequestException(
                     "Invalid HLS file path"
             );
@@ -99,14 +120,14 @@ public class HlsService {
 
             Path realRoot = rootLocation.toRealPath();
 
-            Path realVideoDirectory = videoDirectory.toRealPath();
-
+            Path expected = realRoot.resolve(rootLocation.relativize(filePath));
+            if (Files.isSymbolicLink(videoDirectory)
+                    || Files.isSymbolicLink(directory)
+                    || Files.isSymbolicLink(filePath)) {
+                throw new InvalidVideoRequestException("Invalid HLS file location");
+            }
             Path realFilePath = filePath.toRealPath();
-
-            if (!realVideoDirectory.equals(
-                    realRoot.resolve(videoId.toString()))
-                    || !realFilePath.getParent().equals(realVideoDirectory)) {
-
+            if (!realFilePath.equals(expected)) {
                 throw new InvalidVideoRequestException(
                         "Invalid HLS file location"
                 );
@@ -145,9 +166,9 @@ public class HlsService {
             String filename
     ) {
 
-        validateVideoReady(videoId);
+        Video video = validateVideoReady(videoId);
 
-        Path filePath = resolveFile(videoId, filename);
+        Path filePath = resolveFile(videoId, video.getHlsPlaylistKey(), filename);
 
         try {
 
@@ -182,7 +203,7 @@ public class HlsService {
         return loadResource(videoId, segmentName);
     }
 
-    private void validateVideoReady(UUID videoId) {
+    private Video validateVideoReady(UUID videoId) {
 
         Video video = videoRepository.findById(videoId)
                 .orElseThrow(
@@ -195,5 +216,6 @@ public class HlsService {
                     "Video is not ready for playback"
             );
         }
+        return video;
     }
 }

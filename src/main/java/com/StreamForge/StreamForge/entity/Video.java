@@ -4,7 +4,7 @@ import com.StreamForge.StreamForge.enums.VideoStatus;
 
 import java.time.Instant;
 import java.util.UUID;
-
+import java.util.Objects;
 import jakarta.persistence.*;
 
 import org.springframework.data.domain.Persistable;
@@ -70,6 +70,42 @@ public class Video implements Persistable<UUID> {
 
     @Column(name = "video_codec", length = 100)
     private String videoCodec;
+
+    @Column(name = "processing_attempt_id")
+    private UUID processingAttemptId;
+
+    @Column(name = "lease_until")
+    private Instant leaseUntil;
+
+    @Column(name = "retry_count", nullable = false)
+    private int retryCount = 0;
+
+    @Column(name = "next_retry_at")
+    private Instant nextRetryAt;
+
+    @Column(name = "last_error", columnDefinition = "TEXT")
+    private String lastError;
+
+
+    public UUID getProcessingAttemptId() {
+        return processingAttemptId;
+    }
+
+    public Instant getLeaseUntil() {
+        return leaseUntil;
+    }
+
+    public int getRetryCount() {
+        return retryCount;
+    }
+
+    public Instant getNextRetryAt() {
+        return nextRetryAt;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
 
     protected Video() {
     }
@@ -259,21 +295,130 @@ public class Video implements Persistable<UUID> {
                 videoCodec
         );
 
-        this.hlsPlaylistKey = playlistKey;
+        this.hlsPlaylistKey = processingAttemptId == null
+                ? playlistKey
+                : id + "/" + processingAttemptId + "/index.m3u8";
         this.status = VideoStatus.READY;
+
+        this.nextRetryAt = null;
+        this.lastError = null;
+
+        clearProcessingLease();
     }
 
     public void markFailed() {
 
-        if (this.status != VideoStatus.PROCESSING) {
+        markPermanentlyFailed(null);
+    }
 
+    public boolean isLeaseExpired(Instant now) {
+
+        return this.status == VideoStatus.PROCESSING
+                && this.leaseUntil != null
+                && !this.leaseUntil.isAfter(now);
+    }
+
+    public boolean hasValidLease(
+            UUID attemptId,
+            Instant now
+    ) {
+
+        return this.status == VideoStatus.PROCESSING
+                && this.processingAttemptId != null
+                && this.processingAttemptId.equals(attemptId)
+                && this.leaseUntil != null
+                && this.leaseUntil.isAfter(now);
+    }
+
+    public boolean canRetry(int maxRetries) {
+
+        return this.retryCount < maxRetries;
+    }
+
+    public void scheduleRetry(
+            int maxRetries,
+            Instant retryAt,
+            String error
+    ) {
+
+        if (this.status != VideoStatus.PROCESSING) {
+            throw new IllegalStateException(
+                    "Only processing videos can be retried"
+            );
+        }
+
+        if (!canRetry(maxRetries)) {
+            throw new IllegalStateException(
+                    "Maximum retries exceeded"
+            );
+        }
+
+        if (retryAt == null) {
+            throw new IllegalArgumentException(
+                    "Retry time is required"
+            );
+        }
+
+        this.retryCount++;
+        this.nextRetryAt = retryAt;
+        this.lastError = error;
+
+        clearLease();
+
+        this.status = VideoStatus.UPLOADED;
+    }
+    private void clearLease() {
+
+        this.processingAttemptId = null;
+        this.leaseUntil = null;
+    }
+    public void scheduleRetry(
+            Instant nextRetryAt,
+            String errorMessage
+    ) {
+
+        if (this.status != VideoStatus.PROCESSING) {
+            throw new IllegalStateException(
+                    "Only processing videos can be retried"
+            );
+        }
+
+        Objects.requireNonNull(
+                nextRetryAt,
+                "Next retry time is required"
+        );
+
+        this.retryCount = Math.incrementExact(this.retryCount);
+
+        this.nextRetryAt = nextRetryAt;
+        this.lastError = errorMessage;
+
+        this.status = VideoStatus.UPLOADED;
+
+        clearProcessingLease();
+    }
+
+    public void markPermanentlyFailed(String errorMessage) {
+
+        if (this.status != VideoStatus.PROCESSING) {
             throw new IllegalStateException(
                     "Only processing videos can be marked failed"
             );
         }
 
         this.status = VideoStatus.FAILED;
+        this.lastError = errorMessage;
+        this.nextRetryAt = null;
+
+        clearProcessingLease();
     }
 
+    private void clearProcessingLease() {
 
+        this.processingAttemptId = null;
+        this.leaseUntil = null;
+    }
+    public String getHlsPlaylistKey() {
+        return hlsPlaylistKey;
+    }
 }

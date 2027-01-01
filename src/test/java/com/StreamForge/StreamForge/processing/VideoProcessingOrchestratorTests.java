@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -33,10 +34,16 @@ class VideoProcessingOrchestratorTests {
     private VideoMetadataService metadataService;
     private VideoProcessingService processingService;
     private VideoProcessingStateService stateService;
+    private VideoProcessingHeartbeatService heartbeatService;
+
+    private VideoProcessingHeartbeatService.HeartbeatHandle
+            heartbeatHandle;
 
     private VideoProcessingOrchestrator orchestrator;
 
     private UUID videoId;
+    private UUID attemptId;
+
     private Path processedRoot;
     private Path inputPath;
     private Path outputDirectory;
@@ -53,15 +60,21 @@ class VideoProcessingOrchestratorTests {
         processingService = mock(VideoProcessingService.class);
         stateService = mock(VideoProcessingStateService.class);
 
+        heartbeatService =
+                mock(VideoProcessingHeartbeatService.class);
+
+        heartbeatHandle =
+                mock(VideoProcessingHeartbeatService.HeartbeatHandle.class);
+
         videoId = UUID.randomUUID();
+        attemptId = UUID.randomUUID();
 
         processedRoot = tempDir.resolve("processed");
 
         inputPath = tempDir.resolve("input.mp4");
-
-        outputDirectory = processedRoot.resolve(
-                videoId.toString()
-        );
+        outputDirectory = processedRoot
+                .resolve(videoId.toString())
+                .resolve(attemptId.toString());
 
         orchestrator = new VideoProcessingOrchestrator(
                 videoRepository,
@@ -69,6 +82,7 @@ class VideoProcessingOrchestratorTests {
                 metadataService,
                 processingService,
                 stateService,
+                heartbeatService,
                 processedRoot.toString()
         );
     }
@@ -85,13 +99,27 @@ class VideoProcessingOrchestratorTests {
                 .thenReturn(storageKey);
 
         when(stateService.claimVideo(videoId))
-                .thenReturn(true);
+                .thenReturn(Optional.of(attemptId));
+
+        when(heartbeatService.startHeartbeat(
+                videoId,
+                attemptId
+        )).thenReturn(heartbeatHandle);
+
+        when(heartbeatHandle.isOwnershipLost())
+                .thenReturn(false);
 
         when(videoRepository.findById(videoId))
                 .thenReturn(Optional.of(video));
 
         when(storageService.load(storageKey))
                 .thenReturn(new FileSystemResource(inputPath));
+
+        when(stateService.handleProcessingFailure(
+                eq(videoId),
+                eq(attemptId),
+                any(Throwable.class)
+        )).thenReturn(true);
     }
 
     private void mockSuccessfulProcessing() {
@@ -124,12 +152,18 @@ class VideoProcessingOrchestratorTests {
 
         InOrder order = inOrder(
                 stateService,
+                heartbeatService,
                 storageService,
                 metadataService,
-                processingService
+                processingService,
+                heartbeatHandle
         );
 
-        order.verify(stateService).claimVideo(videoId);
+        order.verify(stateService)
+                .claimVideo(videoId);
+
+        order.verify(heartbeatService)
+                .startHeartbeat(videoId, attemptId);
 
         order.verify(storageService)
                 .load(videoId + ".mp4");
@@ -142,27 +176,36 @@ class VideoProcessingOrchestratorTests {
 
         order.verify(stateService).completeVideo(
                 videoId,
+                attemptId,
                 videoId + "/index.m3u8",
                 metadata
         );
 
+        order.verify(heartbeatHandle).close();
+
         verify(stateService, never())
-                .failVideoIfProcessing(videoId);
+                .handleProcessingFailure(any(), any(), any());
     }
 
     @Test
     void shouldSkipAlreadyClaimedVideo() {
 
         when(stateService.claimVideo(videoId))
-                .thenReturn(false);
+                .thenReturn(Optional.empty());
 
         assertFalse(orchestrator.process(videoId));
+
+        verify(stateService).claimVideo(videoId);
+
+        verifyNoMoreInteractions(stateService);
 
         verifyNoInteractions(
                 videoRepository,
                 storageService,
                 metadataService,
-                processingService
+                processingService,
+                heartbeatService,
+                heartbeatHandle
         );
     }
 
@@ -179,18 +222,22 @@ class VideoProcessingOrchestratorTests {
                         )
                 );
 
-        assertThrows(
+        VideoProcessingException thrown = assertThrows(
                 VideoProcessingException.class,
                 () -> orchestrator.process(videoId)
         );
 
         verify(stateService)
-                .failVideoIfProcessing(videoId);
+                .handleProcessingFailure(
+                        eq(videoId), eq(attemptId), same(thrown.getCause())
+                );
 
         verifyNoInteractions(processingService);
 
         verify(stateService, never())
-                .completeVideo(any(), anyString(), any());
+                .completeVideo(any(), any(), any(), any());
+
+        verify(heartbeatHandle).close();
     }
 
     @Test
@@ -211,16 +258,20 @@ class VideoProcessingOrchestratorTests {
                 )
         );
 
-        assertThrows(
+        VideoProcessingException thrown = assertThrows(
                 VideoProcessingException.class,
                 () -> orchestrator.process(videoId)
         );
 
         verify(stateService)
-                .failVideoIfProcessing(videoId);
+                .handleProcessingFailure(
+                        eq(videoId), eq(attemptId), same(thrown.getCause())
+                );
 
         verify(stateService, never())
-                .completeVideo(any(), anyString(), any());
+                .completeVideo(any(), any(), any(), any());
+
+        verify(heartbeatHandle).close();
     }
 
     @Test
@@ -239,16 +290,20 @@ class VideoProcessingOrchestratorTests {
                 outputDirectory.resolve("index.m3u8")
         );
 
-        assertThrows(
+        VideoProcessingException thrown = assertThrows(
                 VideoProcessingException.class,
                 () -> orchestrator.process(videoId)
         );
 
         verify(stateService)
-                .failVideoIfProcessing(videoId);
+                .handleProcessingFailure(
+                        eq(videoId), eq(attemptId), same(thrown.getCause())
+                );
 
         verify(stateService, never())
-                .completeVideo(any(), anyString(), any());
+                .completeVideo(any(), any(), any(), any());
+
+        verify(heartbeatHandle).close();
     }
 
     @Test
@@ -262,20 +317,169 @@ class VideoProcessingOrchestratorTests {
                 "Simulated database failure"
         )).when(stateService).completeVideo(
                 videoId,
+                attemptId,
                 videoId + "/index.m3u8",
                 metadata
         );
 
-        assertThrows(
+        VideoProcessingException thrown = assertThrows(
                 VideoProcessingException.class,
                 () -> orchestrator.process(videoId)
         );
 
         verify(stateService)
-                .failVideoIfProcessing(videoId);
+                .handleProcessingFailure(
+                        eq(videoId), eq(attemptId), same(thrown.getCause())
+                );
 
         assertTrue(Files.exists(
                 outputDirectory.resolve("index.m3u8")
         ));
+
+        verify(heartbeatHandle).close();
+    }
+
+    @Test
+    void shouldStopProcessingWhenOwnershipIsLost()
+            throws Exception {
+
+        prepareClaimedVideo();
+
+        when(metadataService.extractMetadata(inputPath))
+                .thenReturn(metadata);
+
+        when(heartbeatHandle.isOwnershipLost())
+                .thenReturn(true);
+
+        assertFalse(orchestrator.process(videoId));
+
+        verifyNoInteractions(processingService);
+
+        verify(stateService, never())
+                .completeVideo(any(), any(), any(), any());
+
+        verify(stateService, never())
+                .handleProcessingFailure(any(), any(), any());
+
+        verify(heartbeatHandle).close();
+    }
+
+    @Test
+    void shouldRejectCompletionWhenOwnershipLostAfterFFmpeg()
+            throws Exception {
+
+        prepareClaimedVideo();
+        mockSuccessfulProcessing();
+
+        when(heartbeatHandle.isOwnershipLost())
+                .thenReturn(false, true);
+
+        assertFalse(orchestrator.process(videoId));
+
+        verify(processingService)
+                .processVideo(inputPath, outputDirectory);
+
+        verify(stateService, never())
+                .completeVideo(any(), any(), any(), any());
+
+        verify(stateService, never())
+                .handleProcessingFailure(any(), any(), any());
+
+        verify(heartbeatHandle).close();
+    }
+
+    @Test
+    void shouldRejectOwnershipLossImmediatelyBeforeCompletion()
+            throws Exception {
+
+        prepareClaimedVideo();
+        mockSuccessfulProcessing();
+
+        when(heartbeatHandle.isOwnershipLost())
+                .thenReturn(false, false, true);
+
+        assertFalse(orchestrator.process(videoId));
+
+        verify(processingService)
+                .processVideo(inputPath, outputDirectory);
+
+        verify(stateService, never())
+                .completeVideo(any(), any(), any(), any());
+
+        verify(stateService, never())
+                .handleProcessingFailure(any(), any(), any());
+
+        verify(heartbeatHandle).close();
+    }
+
+    @Test
+    void shouldForwardOriginalFFprobeTimeoutToRetryHandler() throws Exception {
+        prepareClaimedVideo();
+        TimeoutException timeout = new TimeoutException("FFprobe exceeded deadline");
+        var failure = new VideoMetadataExtractionException(
+                "FFprobe execution timed out", timeout
+        );
+        when(metadataService.extractMetadata(inputPath)).thenThrow(failure);
+
+        VideoProcessingException thrown = assertThrows(
+                VideoProcessingException.class, () -> orchestrator.process(videoId)
+        );
+
+        assertSame(failure, thrown.getCause());
+        assertSame(timeout, failure.getCause());
+        InOrder order = inOrder(heartbeatHandle, stateService);
+        order.verify(heartbeatHandle).close();
+        order.verify(stateService).handleProcessingFailure(
+                eq(videoId), eq(attemptId), same(failure)
+        );
+        verifyNoInteractions(processingService);
+        verify(stateService, never()).completeVideo(any(), any(), any(), any());
+    }
+
+    @Test
+    void shouldPreserveFFmpegFailureWhenFailureUpdateThrows() throws Exception {
+        prepareClaimedVideo();
+        var failure = new VideoProcessingException(
+                "Video processing timed out", new TimeoutException("FFmpeg timeout")
+        );
+        var databaseFailure = new IllegalStateException("Database unavailable");
+        when(metadataService.extractMetadata(inputPath)).thenReturn(metadata);
+        when(processingService.processVideo(inputPath, outputDirectory))
+                .thenThrow(failure);
+        when(stateService.handleProcessingFailure(
+                eq(videoId), eq(attemptId), same(failure)
+        )).thenThrow(databaseFailure);
+
+        VideoProcessingException thrown = assertThrows(
+                VideoProcessingException.class, () -> orchestrator.process(videoId)
+        );
+
+        assertSame(failure, thrown.getCause());
+        assertArrayEquals(new Throwable[]{databaseFailure}, failure.getSuppressed());
+        verify(heartbeatHandle).close();
+        verify(stateService, never()).completeVideo(any(), any(), any(), any());
+    }
+
+    @Test
+    void shouldRespectRejectedFailureUpdateAfterOwnershipLoss() throws Exception {
+        prepareClaimedVideo();
+        var failure = new VideoMetadataExtractionException("Probe failed");
+        when(metadataService.extractMetadata(inputPath)).thenThrow(failure);
+        when(stateService.handleProcessingFailure(
+                eq(videoId), eq(attemptId), same(failure)
+        )).thenReturn(false);
+
+        VideoProcessingException thrown = assertThrows(
+                VideoProcessingException.class, () -> orchestrator.process(videoId)
+        );
+
+        assertSame(failure, thrown.getCause());
+        verify(stateService).claimVideo(videoId);
+        verify(stateService).handleProcessingFailure(
+                eq(videoId), eq(attemptId), same(failure)
+        );
+        verifyNoMoreInteractions(stateService);
+        verify(heartbeatHandle).close();
+        verifyNoInteractions(processingService);
     }
 }
