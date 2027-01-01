@@ -139,4 +139,19 @@ public class GlobalExceptionHandler
 
         return problem;
     }
+
+    @ExceptionHandler(VideoProcessingConflictException.class)
+    public ProblemDetail handleProcessingConflict(
+            VideoProcessingConflictException ex
+    ) {
+
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT,
+                ex.getMessage()
+        );
+
+        problem.setTitle("Video Processing Conflict");
+
+        return problem;
+    }
 }

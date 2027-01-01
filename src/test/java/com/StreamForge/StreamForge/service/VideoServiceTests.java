@@ -3,12 +3,19 @@ package com.StreamForge.StreamForge.service;
 import com.StreamForge.StreamForge.dto.request.VideoRequest;
 import com.StreamForge.StreamForge.dto.response.VideoResponse;
 import com.StreamForge.StreamForge.dto.response.VideoPageResponse;
+
 import com.StreamForge.StreamForge.entity.Video;
+import com.StreamForge.StreamForge.enums.VideoStatus;
+
 import com.StreamForge.StreamForge.exception.InvalidVideoRequestException;
+import com.StreamForge.StreamForge.exception.InvalidVideoException;
 import com.StreamForge.StreamForge.exception.StorageException;
 import com.StreamForge.StreamForge.exception.VideoNotFoundException;
+import com.StreamForge.StreamForge.exception.VideoProcessingConflictException;
+
 import com.StreamForge.StreamForge.repository.VideoRepository;
 import com.StreamForge.StreamForge.storage.StorageService;
+import com.StreamForge.StreamForge.validation.VideoValidator;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,9 +42,6 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import com.StreamForge.StreamForge.validation.VideoValidator;
-import com.StreamForge.StreamForge.exception.InvalidVideoException;
-
 @ExtendWith(MockitoExtension.class)
 class VideoServiceTests {
 
@@ -63,6 +67,7 @@ class VideoServiceTests {
 
     @BeforeEach
     void setUp() {
+
         videoService = new VideoService(
                 videoRepository,
                 storageService,
@@ -72,6 +77,7 @@ class VideoServiceTests {
     }
 
     private Video createVideo() {
+
         Video video = new Video(
                 "Java Tutorial",
                 "Learn Java",
@@ -85,6 +91,7 @@ class VideoServiceTests {
     }
 
     private MockMultipartFile createFile() {
+
         return new MockMultipartFile(
                 "file",
                 "tutorial.mp4",
@@ -94,6 +101,7 @@ class VideoServiceTests {
     }
 
     private VideoRequest createRequest() {
+
         return new VideoRequest(
                 "Java Tutorial",
                 "Learn Java"
@@ -126,18 +134,27 @@ class VideoServiceTests {
         }
 
         @Override
-        protected void doCommit(DefaultTransactionStatus status) {
+        protected void doCommit(
+                DefaultTransactionStatus status) {
+
             commitAction.run();
         }
 
         @Override
-        protected void doRollback(DefaultTransactionStatus status) {
+        protected void doRollback(
+                DefaultTransactionStatus status) {
+
             rollbackAction.run();
         }
     }
 
+    // ==========================================
+    // UPLOAD TESTS
+    // ==========================================
+
     @Test
-    void shouldUploadVideoSuccessfully() throws IOException {
+    void shouldUploadVideoSuccessfully()
+            throws IOException {
 
         MockMultipartFile file = createFile();
 
@@ -146,14 +163,16 @@ class VideoServiceTests {
                 .thenReturn(KEY);
 
         when(videoRepository.saveAndFlush(any(Video.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+                .thenAnswer(invocation ->
+                        invocation.getArgument(0));
 
         VideoResponse response =
                 videoService.uploadVideo(createRequest(), file);
 
         assertNotNull(response.id());
         assertEquals("Java Tutorial", response.title());
-        assertEquals("UPLOADED", String.valueOf(response.status()));
+        assertEquals("UPLOADED",
+                String.valueOf(response.status()));
         assertEquals(Long.valueOf(4), response.fileSize());
 
         InOrder order = inOrder(
@@ -206,7 +225,8 @@ class VideoServiceTests {
     }
 
     @Test
-    void shouldHandleStorageFailure() throws IOException {
+    void shouldHandleStorageFailure()
+            throws IOException {
 
         when(storageService.store(
                 any(InputStream.class), eq("mp4")))
@@ -220,7 +240,6 @@ class VideoServiceTests {
 
         verifyNoInteractions(videoRepository);
     }
-
 
     @Test
     void shouldDeleteFileWhenDatabaseTransactionRollsBack()
@@ -258,9 +277,11 @@ class VideoServiceTests {
                 .thenReturn(KEY);
 
         when(videoRepository.saveAndFlush(any(Video.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+                .thenAnswer(invocation ->
+                        invocation.getArgument(0));
 
-        doThrow(new TransactionSystemException("Commit failure"))
+        doThrow(new TransactionSystemException(
+                "Commit failure"))
                 .when(commit).run();
 
         assertThrows(
@@ -271,6 +292,10 @@ class VideoServiceTests {
 
         verify(storageService, never()).delete(KEY);
     }
+
+    // ==========================================
+    // GET VIDEO TESTS
+    // ==========================================
 
     @Test
     void shouldGetVideoById() {
@@ -305,6 +330,10 @@ class VideoServiceTests {
         );
     }
 
+    // ==========================================
+    // PAGINATION TESTS
+    // ==========================================
+
     @Test
     void shouldReturnPaginatedVideos() {
 
@@ -314,7 +343,8 @@ class VideoServiceTests {
                 1,
                 2,
                 Sort.by(Sort.Direction.DESC, "createdAt")
-                        .and(Sort.by(Sort.Direction.ASC, "id"))
+                        .and(Sort.by(
+                                Sort.Direction.ASC, "id"))
         );
 
         Page<Video> result = new PageImpl<>(
@@ -354,12 +384,16 @@ class VideoServiceTests {
         verifyNoInteractions(videoRepository);
     }
 
+    // ==========================================
+    // UPDATE VIDEO TESTS
+    // ==========================================
+
     @Test
     void shouldUpdateVideoMetadata() {
 
         Video video = createVideo();
 
-        when(videoRepository.findById(video.getId()))
+        when(videoRepository.findByIdForUpdate(video.getId()))
                 .thenReturn(Optional.of(video));
 
         VideoRequest request = new VideoRequest(
@@ -368,13 +402,16 @@ class VideoServiceTests {
         );
 
         VideoResponse response =
-                videoService.updateVideo(video.getId(), request);
+                videoService.updateVideo(
+                        video.getId(), request
+                );
 
         assertEquals("Updated Java Tutorial", response.title());
-
         assertEquals("Updated description", response.description());
-
         assertEquals(KEY, video.getStorageKey());
+
+        verify(videoRepository)
+                .findByIdForUpdate(video.getId());
 
         verify(videoRepository).flush();
 
@@ -382,18 +419,71 @@ class VideoServiceTests {
     }
 
     @Test
+    void shouldUpdateMetadataWithoutChangingProcessingStatus() {
+
+        Video video = createVideo();
+
+        video.markProcessing();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        VideoRequest request = new VideoRequest(
+                "New video title",
+                "New description"
+        );
+
+        VideoResponse response =
+                videoService.updateVideo(
+                        video.getId(),
+                        request
+                );
+
+        assertEquals("New video title", response.title());
+
+        assertEquals(
+                "New description",
+                response.description()
+        );
+
+        assertEquals(
+                VideoStatus.PROCESSING,
+                video.getStatus()
+        );
+
+        assertEquals(KEY, video.getStorageKey());
+
+        verify(videoRepository)
+                .findByIdForUpdate(video.getId());
+
+        verify(videoRepository).flush();
+
+        verifyNoInteractions(storageService);
+    }
+
+    // ==========================================
+    // DELETE VIDEO TESTS
+    // ==========================================
+
+    @Test
     void shouldDeleteMetadataBeforeDeletingFile()
             throws IOException {
 
         Video video = createVideo();
 
-        when(videoRepository.findById(video.getId()))
+        when(videoRepository.findByIdForUpdate(video.getId()))
                 .thenReturn(Optional.of(video));
 
         videoService.deleteVideo(video.getId());
 
         InOrder order = inOrder(
-                videoRepository, commit, storageService);
+                videoRepository,
+                commit,
+                storageService
+        );
+
+        order.verify(videoRepository)
+                .findByIdForUpdate(video.getId());
 
         order.verify(videoRepository).delete(video);
 
@@ -408,7 +498,7 @@ class VideoServiceTests {
 
         Video video = createVideo();
 
-        when(videoRepository.findById(video.getId()))
+        when(videoRepository.findByIdForUpdate(video.getId()))
                 .thenReturn(Optional.of(video));
 
         doThrow(new DataIntegrityViolationException(
@@ -431,7 +521,7 @@ class VideoServiceTests {
 
         Video video = createVideo();
 
-        when(videoRepository.findById(video.getId()))
+        when(videoRepository.findByIdForUpdate(video.getId()))
                 .thenReturn(Optional.of(video));
 
         doThrow(new IOException("File deletion failed"))
@@ -442,7 +532,10 @@ class VideoServiceTests {
         );
 
         InOrder order = inOrder(
-                videoRepository, commit, storageService);
+                videoRepository,
+                commit,
+                storageService
+        );
 
         order.verify(videoRepository).delete(video);
 
@@ -451,5 +544,44 @@ class VideoServiceTests {
         order.verify(storageService).delete(KEY);
     }
 
+    @Test
+    void shouldRejectDeletionWhileVideoIsProcessing() {
 
+        Video video = createVideo();
+
+        video.markProcessing();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        VideoProcessingConflictException exception =
+                assertThrows(
+                        VideoProcessingConflictException.class,
+                        () -> videoService.deleteVideo(
+                                video.getId()
+                        )
+                );
+
+        assertEquals(
+                "Cannot delete a video while it is processing",
+                exception.getMessage()
+        );
+
+        assertEquals(
+                VideoStatus.PROCESSING,
+                video.getStatus()
+        );
+
+        verify(videoRepository)
+                .findByIdForUpdate(video.getId());
+
+        verify(videoRepository, never())
+                .delete(any(Video.class));
+
+        verifyNoInteractions(storageService);
+
+        verify(rollback).run();
+
+        verify(commit, never()).run();
+    }
 }
