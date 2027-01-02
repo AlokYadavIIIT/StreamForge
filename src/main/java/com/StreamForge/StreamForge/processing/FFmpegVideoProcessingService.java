@@ -19,6 +19,10 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.concurrent.TimeoutException;
+
+import com.StreamForge.StreamForge.metadata.VideoMetadata;
+import com.StreamForge.StreamForge.metadata.VideoMetadataService;
+
 @Service
 public class FFmpegVideoProcessingService
         implements VideoProcessingService {
@@ -29,6 +33,8 @@ public class FFmpegVideoProcessingService
 
     private final String ffmpegPath;
     private final long timeoutSeconds;
+    private final VideoMetadataService metadataService;
+    private final HlsRenditionSelector renditionSelector;
 
     // Constructor injection
     public FFmpegVideoProcessingService(
@@ -36,15 +42,22 @@ public class FFmpegVideoProcessingService
             String ffmpegPath,
 
             @Value("${app.processing.timeout-seconds}")
-            long timeoutSeconds) {
+            long timeoutSeconds,
+
+            VideoMetadataService metadataService,
+            HlsRenditionSelector renditionSelector
+    ) {
 
         if (timeoutSeconds <= 0) {
             throw new IllegalArgumentException(
-                    "Processing timeout must be positive");
+                    "Processing timeout must be positive"
+            );
         }
 
         this.ffmpegPath = ffmpegPath;
         this.timeoutSeconds = timeoutSeconds;
+        this.metadataService = metadataService;
+        this.renditionSelector = renditionSelector;
     }
 
     @Override
@@ -85,8 +98,29 @@ public class FFmpegVideoProcessingService
 
             outputCreated = true;
 
+            VideoMetadata sourceMetadata =
+                    metadataService.extractMetadata(input);
+
+            List<HlsRendition> renditions =
+                    renditionSelector.selectRenditions(
+                            sourceMetadata.height()
+                    );
+
+            for (HlsRendition rendition : renditions) {
+
+                Files.createDirectory(
+                        output.resolve(rendition.name())
+                );
+            }
+
+            log.info("Selected HLS renditions: {}", renditions);
+
             List<String> arguments =
-                    buildHlsArguments(input, output);
+                    HlsCommandBuilder.build(
+                            input,
+                            output,
+                            renditions
+                    );
 
             log.info("Starting video processing: {}", input);
 
@@ -112,7 +146,44 @@ public class FFmpegVideoProcessingService
 
             validateExitCode(exitCode, logFile);
 
-            validateHlsOutput(playlistPath);
+            List<HlsOutputValidator.MediaStats> mediaStats =
+                    new ArrayList<>();
+
+            List<HlsMasterPlaylistWriter.Variant> variants =
+                    new ArrayList<>();
+
+            for (HlsRendition rendition : renditions) {
+
+                Path renditionPlaylist = output
+                        .resolve(rendition.name())
+                        .resolve("index.m3u8");
+
+                HlsOutputValidator.MediaStats stats =
+                        HlsOutputValidator.validate(
+                                renditionPlaylist
+                        );
+
+                VideoMetadata encodedMetadata =
+                        metadataService.extractMetadata(
+                                stats.firstSegment()
+                        );
+
+                mediaStats.add(stats);
+
+                variants.add(
+                        new HlsMasterPlaylistWriter.Variant(
+                                rendition,
+                                encodedMetadata.width(),
+                                encodedMetadata.height(),
+                                stats.peakBandwidth(),
+                                stats.averageBandwidth()
+                        )
+                );
+            }
+
+            HlsOutputValidator.validateAlignment(mediaStats);
+
+            HlsMasterPlaylistWriter.write(output, variants);
 
             log.info("Video processing completed: {}",
                     playlistPath);
@@ -164,50 +235,6 @@ public class FFmpegVideoProcessingService
         }
     }
 
-    // Build FFmpeg command arguments
-    private List<String> buildHlsArguments(
-            Path inputPath,
-            Path outputDirectory) {
-
-        return List.of(
-
-                "-hide_banner",
-                "-nostdin",
-                "-nostats",
-                "-n",
-
-                "-i", inputPath.toString(),
-
-                "-map", "0:v:0",
-                "-map", "0:a:0?",
-
-                "-c:v", "libx264",
-                "-preset", "fast",
-                "-crf", "23",
-                "-pix_fmt", "yuv420p",
-                "-flags", "+cgop",
-
-                "-force_key_frames",
-                "expr:gte(t,n_forced*6)",
-
-                "-c:a", "aac",
-                "-b:a", "128k",
-
-                "-f", "hls",
-                "-hls_time", "6",
-                "-hls_playlist_type", "vod",
-                "-hls_segment_type", "mpegts",
-                "-hls_flags", "independent_segments",
-
-                "-hls_segment_filename",
-                outputDirectory.resolve(
-                        "segment_%03d.ts").toString(),
-
-                outputDirectory.resolve(
-                        "index.m3u8").toString()
-        );
-    }
-
     // Launch FFmpeg as an OS process
     Process startFfmpeg(
             List<String> arguments,
@@ -243,64 +270,6 @@ public class FFmpegVideoProcessingService
             throw new VideoProcessingException(
                     "FFmpeg failed with exit code: " + exitCode);
         }
-    }
-
-    // Validate generated HLS playlist and segments
-    private void validateHlsOutput(Path playlistPath)
-            throws IOException {
-
-        if (!Files.isRegularFile(playlistPath) ||
-                Files.size(playlistPath) == 0) {
-
-            throw new VideoProcessingException(
-                    "HLS playlist is missing or empty");
-        }
-
-        List<String> lines = Files.readAllLines(playlistPath);
-
-        if (lines.isEmpty() ||
-                !lines.getFirst().equals("#EXTM3U") ||
-                !lines.contains("#EXT-X-ENDLIST")) {
-
-            throw new VideoProcessingException(
-                    "Incomplete HLS playlist");
-        }
-
-        int segmentCount = 0;
-
-        for (String line : lines) {
-
-            if (line.isBlank() || line.startsWith("#")) {
-                continue;
-            }
-
-            if (!line.matches("segment_[0-9]{3,}\\.ts")) {
-
-                throw new VideoProcessingException(
-                        "Invalid segment reference");
-            }
-
-            Path segmentPath = playlistPath
-                    .getParent()
-                    .resolve(line);
-
-            if (!Files.isRegularFile(segmentPath) ||
-                    Files.size(segmentPath) == 0) {
-
-                throw new VideoProcessingException(
-                        "Missing or empty HLS segment: " + line);
-            }
-
-            segmentCount++;
-        }
-
-        if (segmentCount == 0) {
-
-            throw new VideoProcessingException(
-                    "No HLS segments generated");
-        }
-
-        log.info("Validated {} HLS segments", segmentCount);
     }
 
     // Terminate FFmpeg on timeout or interruption

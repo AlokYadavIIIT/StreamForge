@@ -41,6 +41,8 @@ import java.util.Set;
 import com.StreamForge.StreamForge.enums.VideoStatus;
 import com.StreamForge.StreamForge.exception.VideoProcessingConflictException;
 
+import com.StreamForge.StreamForge.thumbnail.ThumbnailStorageCleanup;
+
 @Service
 public class VideoService {
 
@@ -48,6 +50,8 @@ public class VideoService {
     private final StorageService storageService;
     private final VideoValidator videoValidator;
     private final TransactionTemplate transactionTemplate;
+
+    private final ThumbnailStorageCleanup thumbnailCleanup;
 
     private static final Logger log =
             LoggerFactory.getLogger(VideoService.class);
@@ -61,15 +65,25 @@ public class VideoService {
             "status"
     );
 
+    private record DeletionFiles(
+            String storageKey,
+            String playlistKey,
+            String thumbnailKey
+    ) {
+    }
+
     public VideoService(
             VideoRepository videoRepository,
             StorageService storageService,
             PlatformTransactionManager transactionManager,
-            VideoValidator videoValidator
+            VideoValidator videoValidator,
+            ThumbnailStorageCleanup thumbnailCleanup
     ) {
+
         this.videoRepository = videoRepository;
         this.storageService = storageService;
         this.videoValidator = videoValidator;
+        this.thumbnailCleanup = thumbnailCleanup;
 
         this.transactionTemplate =
                 new TransactionTemplate(transactionManager);
@@ -304,36 +318,68 @@ public class VideoService {
 
     public void deleteVideo(UUID id) {
 
-        String storageKey = transactionTemplate.execute(status -> {
+        DeletionFiles files =
+                transactionTemplate.execute(status -> {
 
-            Video video = videoRepository.findByIdForUpdate(id)
-                    .orElseThrow(() -> new VideoNotFoundException(id));
+                    Video video = videoRepository
+                            .findByIdForUpdate(id)
+                            .orElseThrow(
+                                    () -> new VideoNotFoundException(id)
+                            );
 
-            if (video.getStatus() == VideoStatus.PROCESSING) {
+                    if (video.getStatus() == VideoStatus.PROCESSING) {
 
-                throw new VideoProcessingConflictException(
-                        "Cannot delete a video while it is processing"
-                );
-            }
+                        throw new VideoProcessingConflictException(
+                                "Cannot delete a video while it is processing"
+                        );
+                    }
 
-            String key = video.getStorageKey();
+                    DeletionFiles deletionFiles = new DeletionFiles(
+                            video.getStorageKey(),
+                            video.getHlsPlaylistKey(),
+                            video.getThumbnailKey()
+                    );
 
-            videoRepository.delete(video);
+                    videoRepository.delete(video);
 
-            return key;
-        });
+                    return deletionFiles;
+                });
+
+        // Delete the original MP4 after the transaction commits.
 
         try {
 
-            storageService.delete(storageKey);
+            storageService.delete(files.storageKey());
 
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
 
             log.error(
-                    "Video metadata deleted but file cleanup failed. Storage key: {}",
-                    storageKey,
+                    "Video metadata deleted but original file cleanup failed: {}",
+                    files.storageKey(),
                     e
             );
+        }
+
+        // Delete the published thumbnail independently.
+
+        if (files.thumbnailKey() != null) {
+
+            try {
+
+                thumbnailCleanup.delete(
+                        id,
+                        files.playlistKey(),
+                        files.thumbnailKey()
+                );
+
+            } catch (IOException | RuntimeException e) {
+
+                log.error(
+                        "Video metadata deleted but thumbnail cleanup failed: {}",
+                        files.thumbnailKey(),
+                        e
+                );
+            }
         }
     }
 

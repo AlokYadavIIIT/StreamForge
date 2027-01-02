@@ -17,6 +17,7 @@ public record VideoResponse(
         String videoCodec,
         VideoStatus status,
         String playbackUrl,
+        String thumbnailUrl,
         Instant createdAt,
         Instant updatedAt
 

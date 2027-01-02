@@ -1,17 +1,23 @@
 package com.StreamForge.StreamForge.processing;
 
+import com.StreamForge.StreamForge.exception.VideoProcessingException;
+import com.StreamForge.StreamForge.exception.VideoMetadataExtractionException;
+import com.StreamForge.StreamForge.metadata.VideoMetadata;
+import com.StreamForge.StreamForge.metadata.VideoMetadataService;
+import com.StreamForge.StreamForge.metadata.FFprobeVideoMetadataService;
+
+import tools.jackson.databind.json.JsonMapper;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
-
-import com.StreamForge.StreamForge.exception.VideoProcessingException;
-
 import static org.mockito.Mockito.*;
 
 class FFmpegVideoProcessingServiceTests {
@@ -19,61 +25,63 @@ class FFmpegVideoProcessingServiceTests {
     @TempDir
     Path tempDirectory;
 
+    private final HlsRenditionSelector selector =
+            new HlsRenditionSelector(
+                    800, 1400, 2800, 5000
+            );
+
     private String getFfmpegPath() {
 
-        String configuredPath = System.getenv("FFMPEG_PATH");
+        String path = System.getenv("FFMPEG_PATH");
 
-        return configuredPath == null || configuredPath.isBlank()
-                ? "ffmpeg"
-                : configuredPath;
+        return path == null || path.isBlank()
+                ? "ffmpeg" : path;
     }
 
-    @Test
-    void shouldConvertMp4ToHlsSuccessfully()
-            throws IOException, InterruptedException {
+    private String getFfprobePath() {
 
-        // Arrange
-        Path input = tempDirectory.resolve("input.mp4");
+        String path = System.getenv("FFPROBE_PATH");
 
-        Path output = tempDirectory.resolve("hls");
-
-        generateSampleVideo(input);
-
-        VideoProcessingService service =
-                new FFmpegVideoProcessingService(
-                        getFfmpegPath(), 300);
-
-        // Act
-        Path playlist = service.processVideo(input, output);
-
-        // Assert
-        assertEquals(
-                output.resolve("index.m3u8"),
-                playlist);
-
-        assertTrue(Files.isRegularFile(playlist));
-
-        assertTrue(Files.size(playlist) > 0);
-
-        assertTrue(Files.isRegularFile(
-                output.resolve("ffmpeg.log")));
-
-        assertTrue(Files.isRegularFile(input),
-                "Original video must be preserved");
-
-        try (var files = Files.list(output)) {
-
-            long segmentCount = files
-                    .filter(path -> path.toString().endsWith(".ts"))
-                    .count();
-
-            assertTrue(segmentCount >= 2,
-                    "Expected multiple HLS segments");
-        }
+        return path == null || path.isBlank()
+                ? "ffprobe" : path;
     }
 
-    private void generateSampleVideo(Path output)
-            throws IOException, InterruptedException {
+    private VideoMetadataService realMetadataService() {
+
+        return new FFprobeVideoMetadataService(
+                getFfprobePath(),
+                30,
+                JsonMapper.builder().build()
+        );
+    }
+
+    private VideoMetadataService mockMetadataService() {
+
+        VideoMetadataService service =
+                mock(VideoMetadataService.class);
+
+        when(service.extractMetadata(any(Path.class)))
+                .thenReturn(new VideoMetadata(
+                        13000, 320, 240, "h264"
+                ));
+
+        return service;
+    }
+
+    private FFmpegVideoProcessingService createService() {
+
+        return new FFmpegVideoProcessingService(
+                getFfmpegPath(),
+                300,
+                realMetadataService(),
+                selector
+        );
+    }
+
+    private void generateSampleVideo(
+            Path output,
+            String resolution
+    ) throws IOException, InterruptedException {
 
         Path logFile = tempDirectory.resolve("fixture.log");
 
@@ -82,12 +90,12 @@ class FFmpegVideoProcessingServiceTests {
 
                 "-hide_banner",
                 "-nostdin",
-
                 "-f", "lavfi",
-                "-i", "testsrc2=size=320x240:rate=25",
+
+                "-i", "testsrc2=size="
+                + resolution + ":rate=25",
 
                 "-t", "13",
-
                 "-c:v", "libx264",
                 "-preset", "ultrafast",
                 "-pix_fmt", "yuv420p",
@@ -102,8 +110,9 @@ class FFmpegVideoProcessingServiceTests {
         try {
 
             assertTrue(
-                    process.waitFor(30, TimeUnit.SECONDS),
-                    "Sample video generation timed out");
+                    process.waitFor(60, TimeUnit.SECONDS),
+                    "Sample video generation timed out"
+            );
 
             assertEquals(0, process.exitValue(),
                     "Sample video generation failed: " + logFile);
@@ -113,6 +122,7 @@ class FFmpegVideoProcessingServiceTests {
         } finally {
 
             if (process.isAlive()) {
+
                 process.destroyForcibly();
                 process.waitFor(5, TimeUnit.SECONDS);
             }
@@ -120,50 +130,108 @@ class FFmpegVideoProcessingServiceTests {
     }
 
     @Test
-    void shouldThrowExceptionWhenInputFileIsMissing() {
+    void shouldConvertMp4ToHlsSuccessfully()
+            throws Exception {
 
-        // Arrange
-        Path input = tempDirectory.resolve("missing.mp4");
-
+        Path input = tempDirectory.resolve("input.mp4");
         Path output = tempDirectory.resolve("hls");
 
-        VideoProcessingService service =
-                new FFmpegVideoProcessingService(
-                        getFfmpegPath(), 300);
+        generateSampleVideo(input, "320x240");
 
-        assertFalse(Files.exists(input));
+        Path playlist =
+                createService().processVideo(input, output);
 
-        // Act and Assert
+        assertEquals(
+                output.resolve("index.m3u8"),
+                playlist
+        );
+
+        assertTrue(Files.isRegularFile(playlist));
+        assertTrue(Files.size(playlist) > 0);
+
+        assertTrue(Files.isRegularFile(
+                output.resolve("ffmpeg.log")
+        ));
+
+        assertTrue(Files.isRegularFile(input));
+
+        Path renditionDirectory =
+                output.resolve("240p");
+
+        assertTrue(Files.isRegularFile(
+                renditionDirectory.resolve("index.m3u8")
+        ));
+
+        try (var files = Files.list(renditionDirectory)) {
+
+            long count = files
+                    .filter(path ->
+                            path.toString().endsWith(".ts"))
+                    .count();
+
+            assertTrue(count >= 2);
+        }
+    }
+
+    @Test
+    void shouldThrowExceptionWhenInputFileIsMissing() {
+
+        Path input =
+                tempDirectory.resolve("missing.mp4");
+
+        Path output =
+                tempDirectory.resolve("hls");
+
         VideoProcessingException exception =
                 assertThrows(
                         VideoProcessingException.class,
-                        () -> service.processVideo(input, output)
+                        () -> createService()
+                                .processVideo(input, output)
                 );
 
         assertEquals(
                 "Input video is missing or unreadable",
-                exception.getMessage());
+                exception.getMessage()
+        );
 
-        assertFalse(Files.exists(output),
-                "Output directory must not be created");
+        assertFalse(Files.exists(output));
     }
 
     @Test
-    void shouldRejectInvalidVideoFile() throws IOException {
+    void shouldRejectInvalidVideoFile()
+            throws IOException {
 
-        // Arrange
         Path input = tempDirectory.resolve("invalid.mp4");
-
         Path output = tempDirectory.resolve("hls");
 
-        Files.writeString(input,
-                "This is not a valid video file.");
+        Files.writeString(input, "Invalid video content");
 
-        VideoProcessingService service =
-                new FFmpegVideoProcessingService(
-                        getFfmpegPath(), 300);
+        assertThrows(
+                VideoMetadataExtractionException.class,
+                () -> createService()
+                        .processVideo(input, output)
+        );
 
-        // Act and Assert
+        assertFalse(Files.exists(output));
+        assertTrue(Files.exists(input));
+    }
+
+    @Test
+    void shouldRejectCorruptedVideoDuringFfmpegExecution()
+            throws IOException {
+
+        Path input = tempDirectory.resolve("invalid.mp4");
+        Path output = tempDirectory.resolve("hls");
+
+        Files.writeString(input, "Invalid video content");
+
+        var service = new FFmpegVideoProcessingService(
+                getFfmpegPath(),
+                300,
+                mockMetadataService(),
+                selector
+        );
+
         VideoProcessingException exception =
                 assertThrows(
                         VideoProcessingException.class,
@@ -171,37 +239,33 @@ class FFmpegVideoProcessingServiceTests {
                 );
 
         assertTrue(exception.getMessage().contains(
-                "FFmpeg failed with exit code"));
+                "FFmpeg failed with exit code"
+        ));
 
-        // Verify failure cleanup
-        assertFalse(Files.exists(output),
-                "Incomplete output must be cleaned up");
-
-        // Verify original file preservation
-        assertTrue(Files.exists(input),
-                "Original input file must not be deleted");
+        assertFalse(Files.exists(output));
+        assertTrue(Files.exists(input));
     }
 
     @Test
     void shouldHandleFfmpegExecutionFailure()
-            throws IOException, InterruptedException {
+            throws Exception {
 
-        // Arrange
         Path input = tempDirectory.resolve("input.mp4");
-
         Path output = tempDirectory.resolve("hls");
 
-        generateSampleVideo(input);
+        generateSampleVideo(input, "320x240");
 
         String invalidFfmpegPath = tempDirectory
                 .resolve("nonexistent-ffmpeg.exe")
                 .toString();
 
-        VideoProcessingService service =
-                new FFmpegVideoProcessingService(
-                        invalidFfmpegPath, 300);
+        var service = new FFmpegVideoProcessingService(
+                invalidFfmpegPath,
+                300,
+                realMetadataService(),
+                selector
+        );
 
-        // Act and Assert
         VideoProcessingException exception =
                 assertThrows(
                         VideoProcessingException.class,
@@ -210,65 +274,68 @@ class FFmpegVideoProcessingServiceTests {
 
         assertEquals(
                 "Video processing failed",
-                exception.getMessage());
+                exception.getMessage()
+        );
 
         assertInstanceOf(
                 IOException.class,
-                exception.getCause());
+                exception.getCause()
+        );
 
-        assertFalse(Files.exists(output),
-                "Failed output directory must be removed");
-
-        assertTrue(Files.exists(input),
-                "Original video must be preserved");
+        assertFalse(Files.exists(output));
+        assertTrue(Files.exists(input));
     }
 
     @Test
     void shouldTerminateProcessWhenTimeoutOccurs()
-            throws IOException, InterruptedException {
+            throws Exception {
 
-        // Arrange
         Path input = tempDirectory.resolve("input.mp4");
-
         Path output = tempDirectory.resolve("hls");
 
         Files.writeString(input, "Test input");
 
         Process mockProcess = mock(Process.class);
 
-        // Simulate processing timeout
         when(mockProcess.waitFor(1L, TimeUnit.SECONDS))
                 .thenReturn(false);
 
-        // Simulate process termination
         when(mockProcess.isAlive())
                 .thenReturn(true, false);
 
         when(mockProcess.waitFor(5L, TimeUnit.SECONDS))
                 .thenReturn(true);
 
-        FFmpegVideoProcessingService service = spy(
+        var service = spy(
                 new FFmpegVideoProcessingService(
-                        getFfmpegPath(), 1));
+                        getFfmpegPath(),
+                        1,
+                        mockMetadataService(),
+                        selector
+                )
+        );
 
-        // Simulate FFmpeg generating incomplete output
         doAnswer(invocation -> {
 
             Path logFile = invocation.getArgument(1);
 
-            Files.writeString(logFile,
-                    "Simulated FFmpeg processing");
+            Files.writeString(
+                    logFile,
+                    "Simulated FFmpeg processing"
+            );
 
             Files.writeString(
-                    logFile.resolveSibling("segment_000.ts"),
-                    "Incomplete segment");
+                    output.resolve("240p")
+                            .resolve("segment_000.ts"),
+                    "Incomplete segment"
+            );
 
             return mockProcess;
 
         }).when(service).startFfmpeg(
-                anyList(), any(Path.class));
+                anyList(), any(Path.class)
+        );
 
-        // Act and Assert
         VideoProcessingException exception =
                 assertThrows(
                         VideoProcessingException.class,
@@ -277,83 +344,107 @@ class FFmpegVideoProcessingServiceTests {
 
         assertEquals(
                 "Video processing timed out",
-                exception.getMessage());
+                exception.getMessage()
+        );
 
-        // Verify termination was requested
         verify(mockProcess).destroyForcibly();
 
-        // Verify cleanup
-        assertFalse(Files.exists(output),
-                "Incomplete output must be removed");
-
-        assertTrue(Files.exists(input),
-                "Original input must be preserved");
+        assertFalse(Files.exists(output));
+        assertTrue(Files.exists(input));
     }
 
     @Test
     void shouldGeneratePlaylistWithValidSegments()
-            throws IOException, InterruptedException {
+            throws Exception {
 
-        // Arrange
         Path input = tempDirectory.resolve("input.mp4");
-
         Path output = tempDirectory.resolve("hls");
 
-        generateSampleVideo(input);
+        generateSampleVideo(input, "320x240");
 
-        VideoProcessingService service =
-                new FFmpegVideoProcessingService(
-                        getFfmpegPath(), 300);
+        Path master =
+                createService().processVideo(input, output);
 
-        // Act
-        Path playlist = service.processVideo(input, output);
+        List<String> masterLines =
+                Files.readAllLines(master);
 
-        var lines = Files.readAllLines(playlist);
+        assertEquals("#EXTM3U", masterLines.getFirst());
 
-        // Verify playlist structure
+        assertTrue(masterLines.contains("240p/index.m3u8"));
+
+        Path renditionDirectory = output.resolve("240p");
+
+        List<String> lines = Files.readAllLines(
+                renditionDirectory.resolve("index.m3u8")
+        );
+
         assertEquals("#EXTM3U", lines.getFirst());
 
-        assertTrue(lines.contains(
-                "#EXT-X-PLAYLIST-TYPE:VOD"));
-
+        assertTrue(lines.contains("#EXT-X-PLAYLIST-TYPE:VOD"));
         assertTrue(lines.contains("#EXT-X-ENDLIST"));
 
-        // Extract segment references
-        var segmentNames = lines.stream()
+        var segments = lines.stream()
                 .filter(line -> !line.isBlank())
                 .filter(line -> !line.startsWith("#"))
                 .toList();
 
-        assertEquals(3, segmentNames.size());
+        assertEquals(3, segments.size());
 
-        // Verify every referenced segment
-        for (String segmentName : segmentNames) {
+        for (String segment : segments) {
 
-            assertTrue(
-                    segmentName.matches("segment_[0-9]{3,}\\.ts"),
-                    "Unexpected segment filename");
+            assertTrue(segment.matches(
+                    "segment_[0-9]{3,}\\.ts"
+            ));
 
-            Path segmentPath = output
-                    .resolve(segmentName)
+            Path path = renditionDirectory
+                    .resolve(segment)
                     .normalize();
 
-            assertEquals(output, segmentPath.getParent());
-
-            assertTrue(Files.isRegularFile(segmentPath),
-                    "Missing segment: " + segmentName);
-
-            assertTrue(Files.size(segmentPath) > 0,
-                    "Empty segment: " + segmentName);
+            assertEquals(renditionDirectory, path.getParent());
+            assertTrue(Files.isRegularFile(path));
+            assertTrue(Files.size(path) > 0);
         }
 
-        // Verify references are unique
         assertEquals(
-                segmentNames.size(),
-                segmentNames.stream().distinct().count());
+                segments.size(),
+                segments.stream().distinct().count()
+        );
     }
 
+    @Test
+    void shouldGenerateMultipleRenditions()
+            throws Exception {
 
+        Path input = tempDirectory.resolve("input.mp4");
+        Path output = tempDirectory.resolve("hls");
 
+        generateSampleVideo(input, "1280x720");
 
+        Path master =
+                createService().processVideo(input, output);
 
+        List<String> lines = Files.readAllLines(master);
+
+        for (String quality :
+                List.of("360p", "480p", "720p")) {
+
+            assertTrue(lines.contains(
+                    quality + "/index.m3u8"
+            ));
+
+            assertTrue(Files.isRegularFile(
+                    output.resolve(quality)
+                            .resolve("index.m3u8")
+            ));
+
+            assertTrue(Files.isRegularFile(
+                    output.resolve(quality)
+                            .resolve("segment_000.ts")
+            ));
+        }
+
+        assertFalse(Files.exists(output.resolve("1080p")));
+
+        assertTrue(Files.exists(input));
+    }
 }

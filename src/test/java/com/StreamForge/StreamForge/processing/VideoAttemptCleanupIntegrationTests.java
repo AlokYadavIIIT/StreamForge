@@ -133,4 +133,202 @@ class VideoAttemptCleanupIntegrationTests {
             executor.shutdownNow();
         }
     }
+
+    private Path nestedOutput(
+            Path attemptDirectory,
+            String quality
+    ) throws Exception {
+
+        Path rendition = Files.createDirectories(
+                attemptDirectory.resolve(quality)
+        );
+
+        Files.setLastModifiedTime(
+                Files.writeString(
+                        rendition.resolve("index.m3u8"), "playlist"
+                ),
+                old
+        );
+
+        Files.setLastModifiedTime(
+                Files.writeString(
+                        rendition.resolve("segment_000.ts"), "segment"
+                ),
+                old
+        );
+
+        Files.setLastModifiedTime(rendition, old);
+        Files.setLastModifiedTime(attemptDirectory, old);
+
+        return rendition;
+    }
+
+    @Test
+    void deletesAbandonedAdaptiveHlsOutput() throws Exception {
+
+        nestedOutput(dir, "360p");
+        nestedOutput(dir, "480p");
+        nestedOutput(dir, "720p");
+        nestedOutput(dir, "1080p");
+
+        assertTrue(cleanup.inspect(video, attempt));
+
+        assertTrue(Files.notExists(dir));
+    }
+
+    @Test
+    void preservesPublishedAdaptiveHlsOutput() throws Exception {
+
+        Path published = output(winner);
+
+        Path rendition = nestedOutput(published, "720p");
+
+        assertFalse(cleanup.inspect(video, winner));
+
+        assertTrue(Files.exists(
+                rendition.resolve("segment_000.ts")
+        ));
+    }
+
+    @Test
+    void preservesRecentlyModifiedRendition() throws Exception {
+
+        Path rendition = nestedOutput(dir, "360p");
+
+        Files.setLastModifiedTime(
+                rendition.resolve("segment_000.ts"),
+                FileTime.from(Instant.now())
+        );
+
+        assertFalse(cleanup.inspect(video, attempt));
+
+        assertTrue(Files.exists(dir));
+    }
+
+    @Test
+    void skipsUnknownFilesInsideRendition() throws Exception {
+
+        Path rendition = nestedOutput(dir, "480p");
+
+        Path unknown = Files.writeString(
+                rendition.resolve("private.txt"),
+                "Keep this file"
+        );
+
+        Files.setLastModifiedTime(unknown, old);
+        Files.setLastModifiedTime(rendition, old);
+
+        assertFalse(cleanup.inspect(video, attempt));
+
+        assertTrue(Files.exists(unknown));
+    }
+
+    @Test
+    void skipsUnexpectedDeeperDirectories() throws Exception {
+
+        Path rendition = nestedOutput(dir, "720p");
+
+        Path unexpected = Files.createDirectory(
+                rendition.resolve("backup")
+        );
+
+        Files.setLastModifiedTime(unexpected, old);
+        Files.setLastModifiedTime(rendition, old);
+
+        assertFalse(cleanup.inspect(video, attempt));
+
+        assertTrue(Files.exists(unexpected));
+    }
+
+    @Test
+    void dryRunPreservesAdaptiveOutput() throws Exception {
+
+        Path rendition = nestedOutput(dir, "360p");
+
+        var preview = new VideoAttemptCleanup(
+                jdbc,
+                manager,
+                root.toString(),
+                24,
+                true
+        );
+
+        assertTrue(preview.inspect(video, attempt));
+
+        assertTrue(Files.exists(
+                rendition.resolve("segment_000.ts")
+        ));
+    }
+
+    @Test
+    void shouldRemoveAbandonedThumbnailFiles()
+            throws Exception {
+
+        for (String name : new String[]{
+                "thumbnail.jpg",
+                "thumbnail.part.jpg",
+                "thumbnail.log"
+        }) {
+
+            Files.setLastModifiedTime(
+                    Files.writeString(dir.resolve(name), "test"),
+                    old
+            );
+        }
+
+        Files.setLastModifiedTime(dir, old);
+
+        cleanup.scan();
+
+        assertFalse(Files.exists(dir));
+    }
+
+    @Test
+    void shouldPreservePublishedThumbnail()
+            throws Exception {
+
+        Path published = output(winner);
+
+        Path thumbnail = Files.writeString(
+                published.resolve("thumbnail.jpg"),
+                "published thumbnail"
+        );
+
+        Files.setLastModifiedTime(thumbnail, old);
+        Files.setLastModifiedTime(published, old);
+
+        jdbc.update("""
+            UPDATE videos
+            SET thumbnail_key = ?
+            WHERE id = ?
+            """,
+                video + "/" + winner + "/thumbnail.jpg",
+                video
+        );
+
+        cleanup.scan();
+
+        assertTrue(Files.exists(thumbnail));
+        assertTrue(Files.exists(published.resolve("index.m3u8")));
+        assertFalse(Files.exists(dir));
+    }
+
+    @Test
+    void shouldPreserveAttemptWithRecentThumbnailOutput()
+            throws Exception {
+
+        Path thumbnail = Files.writeString(
+                dir.resolve("thumbnail.part.jpg"),
+                "incomplete thumbnail"
+        );
+
+        Files.setLastModifiedTime(dir, old);
+
+        assertFalse(cleanup.inspect(video, attempt));
+
+        assertTrue(Files.exists(thumbnail));
+        assertTrue(Files.exists(dir));
+    }
+
+
 }

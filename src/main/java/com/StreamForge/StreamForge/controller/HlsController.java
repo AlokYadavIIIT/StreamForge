@@ -20,26 +20,32 @@ public class HlsController {
 
     private final HlsService hlsService;
 
+    private static final MediaType PLAYLIST_TYPE =
+            MediaType.parseMediaType(
+                    "application/vnd.apple.mpegurl"
+            );
+
+    private static final MediaType SEGMENT_TYPE =
+            MediaType.parseMediaType("video/mp2t");
+
     public HlsController(HlsService hlsService) {
         this.hlsService = hlsService;
     }
+
+    // Master playlist or legacy media playlist.
 
     @GetMapping("/index.m3u8")
     public ResponseEntity<Resource> getPlaylist(
             @PathVariable("videoId") UUID videoId
     ) {
 
-        Resource playlist = hlsService.loadPlaylist(videoId);
-
-        return ResponseEntity.ok()
-                .cacheControl(CacheControl.noStore())
-                .contentType(
-                        MediaType.parseMediaType(
-                                "application/vnd.apple.mpegurl"
-                        )
-                )
-                .body(playlist);
+        return buildResponse(
+                hlsService.loadPlaylist(videoId),
+                PLAYLIST_TYPE
+        );
     }
+
+    // Legacy segment endpoint.
 
     @GetMapping("/{segmentName}")
     public ResponseEntity<Resource> getSegment(
@@ -47,16 +53,56 @@ public class HlsController {
             @PathVariable("segmentName") String segmentName
     ) {
 
-        Resource segment = hlsService.loadSegment(
-                videoId,
-                segmentName
+        return buildResponse(
+                hlsService.loadSegment(videoId, segmentName),
+                SEGMENT_TYPE
         );
+    }
+
+    // Resolution-specific media playlist.
+
+    @GetMapping("/{rendition}/index.m3u8")
+    public ResponseEntity<Resource> getRenditionPlaylist(
+            @PathVariable("videoId") UUID videoId,
+            @PathVariable("rendition") String rendition
+    ) {
+
+        return buildResponse(
+                hlsService.loadRenditionPlaylist(
+                        videoId,
+                        rendition
+                ),
+                PLAYLIST_TYPE
+        );
+    }
+
+    // Resolution-specific video segment.
+
+    @GetMapping("/{rendition}/{segmentName}")
+    public ResponseEntity<Resource> getRenditionSegment(
+            @PathVariable("videoId") UUID videoId,
+            @PathVariable("rendition") String rendition,
+            @PathVariable("segmentName") String segmentName
+    ) {
+
+        return buildResponse(
+                hlsService.loadRenditionSegment(
+                        videoId,
+                        rendition,
+                        segmentName
+                ),
+                SEGMENT_TYPE
+        );
+    }
+
+    private ResponseEntity<Resource> buildResponse(
+            Resource resource,
+            MediaType mediaType
+    ) {
 
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
-                .contentType(
-                        MediaType.parseMediaType("video/mp2t")
-                )
-                .body(segment);
+                .contentType(mediaType)
+                .body(resource);
     }
 }

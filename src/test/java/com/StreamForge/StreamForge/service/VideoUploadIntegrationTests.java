@@ -20,6 +20,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+
+import com.StreamForge.StreamForge.thumbnail.ThumbnailStorageCleanup;
 
 @SpringBootTest
 class VideoUploadIntegrationTests {
@@ -44,7 +47,8 @@ class VideoUploadIntegrationTests {
                 videoRepository,
                 new LocalStorageService(tempDir.toString()),
                 transactionManager,
-                videoValidator
+                videoValidator,
+                mock(ThumbnailStorageCleanup.class)
         );
 
         VideoRequest request = new VideoRequest(

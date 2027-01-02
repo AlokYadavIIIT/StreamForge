@@ -11,9 +11,22 @@ public final class VideoMapper {
 
     public static VideoResponse toResponse(Video video) {
 
-        String playbackUrl = video.getStatus() == VideoStatus.READY
+        boolean isReady =
+                video.getStatus() == VideoStatus.READY;
+
+        String playbackUrl = isReady
                 ? "/api/videos/" + video.getId() + "/hls/index.m3u8"
                 : null;
+
+        String thumbnailKey = video.getThumbnailKey();
+
+        String thumbnailUrl =
+                isReady
+                        && thumbnailKey != null
+                        && !thumbnailKey.isBlank()
+
+                        ? "/api/videos/" + video.getId() + "/thumbnail"
+                        : null;
 
         return new VideoResponse(
                 video.getId(),
@@ -26,6 +39,7 @@ public final class VideoMapper {
                 video.getVideoCodec(),
                 video.getStatus(),
                 playbackUrl,
+                thumbnailUrl,
                 video.getCreatedAt(),
                 video.getUpdatedAt()
         );
