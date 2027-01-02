@@ -154,4 +154,21 @@ public class GlobalExceptionHandler
 
         return problem;
     }
+
+    @ExceptionHandler(ThumbnailNotFoundException.class)
+    public ProblemDetail handleThumbnailNotFound(
+            ThumbnailNotFoundException ex
+    ) {
+
+        ProblemDetail problem =
+                ProblemDetail.forStatusAndDetail(
+                        HttpStatus.NOT_FOUND,
+                        ex.getMessage()
+                );
+
+        problem.setTitle("Thumbnail Not Found");
+
+        return problem;
+    }
+
 }

@@ -94,7 +94,8 @@ public class VideoProcessingStateService {
         return Optional.empty();
     }
 
-    // 2. Complete processing only when ownership is valid
+    // 2. Complete processing without thumbnail.
+    // Preserves compatibility with existing callers.
 
     @Transactional
     public void completeVideo(
@@ -102,6 +103,27 @@ public class VideoProcessingStateService {
             UUID attemptId,
             String playlistKey,
             VideoMetadata metadata
+    ) {
+
+        completeVideo(
+                videoId,
+                attemptId,
+                playlistKey,
+                metadata,
+                false
+        );
+    }
+
+    // 3. Complete processing with optional thumbnail.
+    // Publish both keys in the same transaction.
+
+    @Transactional
+    public void completeVideo(
+            UUID videoId,
+            UUID attemptId,
+            String playlistKey,
+            VideoMetadata metadata,
+            boolean thumbnailAvailable
     ) {
 
         Objects.requireNonNull(
@@ -137,17 +159,19 @@ public class VideoProcessingStateService {
                 metadata.durationMillis(),
                 metadata.width(),
                 metadata.height(),
-                metadata.videoCodec()
+                metadata.videoCodec(),
+                thumbnailAvailable
         );
 
         log.info(
-                "Video {} completed with attempt {}",
+                "Video {} completed with attempt {}. Thumbnail available: {}",
                 videoId,
-                attemptId
+                attemptId,
+                thumbnailAvailable
         );
     }
 
-    // 3. Handle processing failure and schedule retries
+    // 4. Handle processing failure and schedule retries
 
     @Transactional
     public boolean handleProcessingFailure(
@@ -236,7 +260,7 @@ public class VideoProcessingStateService {
         return true;
     }
 
-    // 4. Preserve compatibility with existing callers
+    // 5. Preserve compatibility with existing failure callers
 
     @Transactional
     public boolean failVideoIfProcessing(
@@ -274,7 +298,7 @@ public class VideoProcessingStateService {
         return true;
     }
 
-    // 5. Renew the processing lease
+    // 6. Renew the processing lease
 
     @Transactional
     public boolean renewLease(
@@ -302,7 +326,7 @@ public class VideoProcessingStateService {
         return affectedRows == 1;
     }
 
-    // 6. Store a safe failure description
+    // 7. Store a safe failure description
 
     private String buildErrorMessage(Throwable failure) {
 
@@ -310,6 +334,7 @@ public class VideoProcessingStateService {
                 failure.getClass().getSimpleName();
 
         if (exceptionType.isBlank()) {
+
             return "Video processing failed";
         }
 

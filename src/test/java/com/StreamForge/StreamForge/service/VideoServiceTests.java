@@ -42,6 +42,8 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.StreamForge.StreamForge.thumbnail.ThumbnailStorageCleanup;
+
 @ExtendWith(MockitoExtension.class)
 class VideoServiceTests {
 
@@ -60,6 +62,9 @@ class VideoServiceTests {
     @Mock
     private VideoValidator videoValidator;
 
+    @Mock
+    private ThumbnailStorageCleanup thumbnailCleanup;
+
     private VideoService videoService;
 
     private static final String KEY =
@@ -72,7 +77,8 @@ class VideoServiceTests {
                 videoRepository,
                 storageService,
                 new TestTransactionManager(commit, rollback),
-                videoValidator
+                videoValidator,
+                thumbnailCleanup
         );
     }
 
@@ -584,4 +590,160 @@ class VideoServiceTests {
 
         verify(commit, never()).run();
     }
+
+    private Video createReadyVideoWithThumbnail() {
+
+        Video video = createVideo();
+
+        video.markProcessing();
+
+        video.markReady(
+                video.getId() + "/index.m3u8",
+                15000L,
+                1920,
+                1080,
+                "h264",
+                true
+        );
+
+        assertEquals(VideoStatus.READY, video.getStatus());
+        assertNotNull(video.getThumbnailKey());
+
+        return video;
+    }
+
+    @Test
+    void shouldDeleteThumbnailAfterDatabaseCommit()
+            throws IOException {
+
+        Video video = createReadyVideoWithThumbnail();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        videoService.deleteVideo(video.getId());
+
+        InOrder order = inOrder(
+                videoRepository,
+                commit,
+                storageService,
+                thumbnailCleanup
+        );
+
+        order.verify(videoRepository)
+                .findByIdForUpdate(video.getId());
+
+        order.verify(videoRepository).delete(video);
+
+        order.verify(commit).run();
+
+        order.verify(storageService).delete(KEY);
+
+        order.verify(thumbnailCleanup).delete(
+                video.getId(),
+                video.getHlsPlaylistKey(),
+                video.getThumbnailKey()
+        );
+    }
+
+    @Test
+    void shouldPreserveThumbnailWhenDatabaseDeletionFails() {
+
+        Video video = createReadyVideoWithThumbnail();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        doThrow(new DataIntegrityViolationException(
+                "Database deletion failed"
+        )).when(videoRepository).delete(video);
+
+        assertThrows(
+                DataIntegrityViolationException.class,
+                () -> videoService.deleteVideo(video.getId())
+        );
+
+        verify(rollback).run();
+
+        verify(commit, never()).run();
+
+        verifyNoInteractions(storageService, thumbnailCleanup);
+    }
+
+    @Test
+    void shouldHandleThumbnailCleanupFailureAfterCommit()
+            throws IOException {
+
+        Video video = createReadyVideoWithThumbnail();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        doThrow(new IOException("Thumbnail deletion failed"))
+                .when(thumbnailCleanup)
+                .delete(
+                        video.getId(),
+                        video.getHlsPlaylistKey(),
+                        video.getThumbnailKey()
+                );
+
+        assertDoesNotThrow(
+                () -> videoService.deleteVideo(video.getId())
+        );
+
+        verify(commit).run();
+
+        verify(storageService).delete(KEY);
+
+        verify(thumbnailCleanup).delete(
+                video.getId(),
+                video.getHlsPlaylistKey(),
+                video.getThumbnailKey()
+        );
+    }
+
+    @Test
+    void shouldAttemptThumbnailCleanupWhenOriginalDeletionFails()
+            throws IOException {
+
+        Video video = createReadyVideoWithThumbnail();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        doThrow(new IOException("Original file deletion failed"))
+                .when(storageService).delete(KEY);
+
+        assertDoesNotThrow(
+                () -> videoService.deleteVideo(video.getId())
+        );
+
+        verify(commit).run();
+
+        verify(thumbnailCleanup).delete(
+                video.getId(),
+                video.getHlsPlaylistKey(),
+                video.getThumbnailKey()
+        );
+    }
+
+    @Test
+    void shouldSkipThumbnailCleanupWhenNoThumbnailExists()
+            throws IOException {
+
+        Video video = createVideo();
+
+        when(videoRepository.findByIdForUpdate(video.getId()))
+                .thenReturn(Optional.of(video));
+
+        videoService.deleteVideo(video.getId());
+
+        verify(commit).run();
+
+        verify(storageService).delete(KEY);
+
+        verifyNoInteractions(thumbnailCleanup);
+    }
+
+
 }

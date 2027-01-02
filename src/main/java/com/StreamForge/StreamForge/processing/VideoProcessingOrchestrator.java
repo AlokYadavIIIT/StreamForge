@@ -3,8 +3,13 @@ package com.StreamForge.StreamForge.processing;
 import com.StreamForge.StreamForge.entity.Video;
 import com.StreamForge.StreamForge.repository.VideoRepository;
 import com.StreamForge.StreamForge.storage.StorageService;
+
 import com.StreamForge.StreamForge.metadata.VideoMetadata;
 import com.StreamForge.StreamForge.metadata.VideoMetadataService;
+
+import com.StreamForge.StreamForge.thumbnail.ThumbnailGenerationService;
+
+import com.StreamForge.StreamForge.exception.ThumbnailGenerationException;
 import com.StreamForge.StreamForge.exception.VideoNotFoundException;
 import com.StreamForge.StreamForge.exception.VideoProcessingException;
 
@@ -17,6 +22,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -35,6 +41,8 @@ public class VideoProcessingOrchestrator {
     private final VideoProcessingStateService stateService;
     private final VideoProcessingHeartbeatService heartbeatService;
 
+    private final ThumbnailGenerationService thumbnailService;
+
     private final Path processedRoot;
 
     public VideoProcessingOrchestrator(
@@ -44,6 +52,7 @@ public class VideoProcessingOrchestrator {
             VideoProcessingService processingService,
             VideoProcessingStateService stateService,
             VideoProcessingHeartbeatService heartbeatService,
+            ThumbnailGenerationService thumbnailService,
 
             @Value("${app.hls.location}")
             String processedLocation
@@ -55,6 +64,7 @@ public class VideoProcessingOrchestrator {
         this.processingService = processingService;
         this.stateService = stateService;
         this.heartbeatService = heartbeatService;
+        this.thumbnailService = thumbnailService;
 
         this.processedRoot = Path.of(processedLocation)
                 .toAbsolutePath()
@@ -63,7 +73,7 @@ public class VideoProcessingOrchestrator {
 
     public boolean process(UUID videoId) {
 
-        // 1. Atomically claim the video with a lease
+        // 1. Atomically claim the video.
 
         Optional<UUID> claim =
                 stateService.claimVideo(videoId);
@@ -86,7 +96,7 @@ public class VideoProcessingOrchestrator {
                 attemptId
         );
 
-        // 2. Start automatic heartbeat renewal
+        // 2. Start automatic heartbeat renewal.
 
         try (var heartbeat =
                      heartbeatService.startHeartbeat(
@@ -94,26 +104,26 @@ public class VideoProcessingOrchestrator {
                              attemptId
                      )) {
 
-            // 3. Retrieve video from database
+            // 3. Retrieve video.
 
             Video video = videoRepository.findById(videoId)
                     .orElseThrow(
                             () -> new VideoNotFoundException(videoId)
                     );
 
-            // 4. Retrieve original video file
+            // 4. Retrieve original video.
 
             Path inputPath = storageService
                     .load(video.getStorageKey())
                     .getFile()
                     .toPath();
 
-            // 5. Extract technical metadata
+            // 5. Extract technical metadata.
 
             VideoMetadata metadata =
                     metadataService.extractMetadata(inputPath);
 
-            // 6. Verify ownership before FFmpeg execution
+            // 6. Verify ownership.
 
             if (heartbeat.isOwnershipLost()) {
 
@@ -127,7 +137,9 @@ public class VideoProcessingOrchestrator {
                 return false;
             }
 
-            // 7. Prepare processed storage root
+            verifyNotInterrupted();
+
+            // 7. Prepare isolated output directory.
 
             Files.createDirectories(processedRoot);
 
@@ -151,7 +163,8 @@ public class VideoProcessingOrchestrator {
             Path outputDirectory = videoRoot.resolve(
                     attemptId.toString()
             );
-            // 8. Generate HLS output
+
+            // 8. Generate adaptive HLS output.
 
             Path playlistPath =
                     processingService.processVideo(
@@ -159,7 +172,7 @@ public class VideoProcessingOrchestrator {
                             outputDirectory
                     );
 
-            // 9. Verify ownership after FFmpeg execution
+            // 9. Verify ownership after HLS processing.
 
             if (heartbeat.isOwnershipLost()) {
 
@@ -173,7 +186,9 @@ public class VideoProcessingOrchestrator {
                 return false;
             }
 
-            // 10. Validate generated playlist
+            verifyNotInterrupted();
+
+            // 10. Validate generated master playlist.
 
             Path expectedPlaylist =
                     outputDirectory.resolve("index.m3u8");
@@ -182,25 +197,33 @@ public class VideoProcessingOrchestrator {
                     || !expectedPlaylist.equals(
                     playlistPath.toAbsolutePath().normalize()
             )
-                    || !Files.isRegularFile(expectedPlaylist)) {
+                    || !Files.isRegularFile(
+                    expectedPlaylist,
+                    LinkOption.NOFOLLOW_LINKS
+            )) {
 
                 throw new VideoProcessingException(
                         "Expected HLS playlist was not generated"
                 );
             }
 
-            // 11. Prepare playlist key
+            // 11. Generate optional thumbnail.
 
-            String playlistKey =
-                    videoId + "/index.m3u8";
+            boolean thumbnailAvailable =
+                    generateOptionalThumbnail(
+                            videoId,
+                            inputPath,
+                            outputDirectory,
+                            metadata.durationMillis()
+                    );
 
-            // 12. Verify ownership before completion
+            // 12. Verify ownership after thumbnail generation.
 
             if (heartbeat.isOwnershipLost()) {
 
                 log.warn(
-                        "Ownership lost before completing video {} "
-                                + "with attempt {}",
+                        "Ownership lost after thumbnail generation "
+                                + "for video {} with attempt {}",
                         videoId,
                         attemptId
                 );
@@ -208,26 +231,36 @@ public class VideoProcessingOrchestrator {
                 return false;
             }
 
-            // 13. Persist metadata and READY status
+            verifyNotInterrupted();
+
+            // 13. Prepare playlist key.
+
+            String playlistKey =
+                    videoId + "/index.m3u8";
+
+            // 14. Publish HLS and thumbnail metadata atomically.
 
             stateService.completeVideo(
                     videoId,
                     attemptId,
                     playlistKey,
-                    metadata
+                    metadata,
+                    thumbnailAvailable
             );
 
             log.info(
-                    "Video {} processed successfully with attempt {}",
+                    "Video {} processed successfully with attempt {}. "
+                            + "Thumbnail available: {}",
                     videoId,
-                    attemptId
+                    attemptId,
+                    thumbnailAvailable
             );
 
             return true;
 
         } catch (IOException | RuntimeException ex) {
 
-            // 14. Handle failure using the retry policy
+            // 15. Handle processing failure using retry policy.
 
             log.error(
                     "Video processing failed for {} with attempt {}",
@@ -274,8 +307,6 @@ public class VideoProcessingOrchestrator {
 
             } finally {
 
-                // 15. Restore thread interrupt status
-
                 if (interrupted) {
                     Thread.currentThread().interrupt();
                 }
@@ -284,6 +315,95 @@ public class VideoProcessingOrchestrator {
             throw new VideoProcessingException(
                     "Video processing failed",
                     ex
+            );
+        }
+    }
+
+    private boolean generateOptionalThumbnail(
+            UUID videoId,
+            Path inputPath,
+            Path outputDirectory,
+            long durationMillis
+    ) throws IOException {
+
+        try {
+
+            Path thumbnail = thumbnailService.generateThumbnail(
+                    inputPath,
+                    outputDirectory,
+                    durationMillis
+            );
+
+            Path expectedThumbnail =
+                    outputDirectory.resolve("thumbnail.jpg");
+
+            if (thumbnail == null
+                    || !expectedThumbnail.equals(
+                    thumbnail.toAbsolutePath().normalize()
+            )
+                    || !Files.isRegularFile(
+                    expectedThumbnail,
+                    LinkOption.NOFOLLOW_LINKS
+            )
+                    || Files.size(expectedThumbnail) == 0) {
+
+                throw new ThumbnailGenerationException(
+                        "Expected thumbnail was not generated"
+                );
+            }
+
+            return true;
+
+        } catch (ThumbnailGenerationException | IOException ex) {
+
+            // Never swallow a thread interruption.
+
+            if (Thread.currentThread().isInterrupted()
+                    || ex.getCause() instanceof InterruptedException) {
+
+                Thread.currentThread().interrupt();
+
+                throw ex;
+            }
+
+            // Do not publish if temporary output may still be written.
+
+            Path temporaryThumbnail =
+                    outputDirectory.resolve("thumbnail.part.jpg");
+
+            if (!Files.notExists(
+                    temporaryThumbnail,
+                    LinkOption.NOFOLLOW_LINKS
+            )) {
+
+                throw new VideoProcessingException(
+                        "Incomplete thumbnail could not be cleaned up",
+                        ex
+                );
+            }
+
+            // Ordinary thumbnail failure is non-fatal.
+
+            log.warn(
+                    "Thumbnail generation failed for video {}. "
+                            + "Continuing without thumbnail",
+                    videoId,
+                    ex
+            );
+
+            return false;
+        }
+    }
+
+    private void verifyNotInterrupted() {
+
+        if (Thread.currentThread().isInterrupted()) {
+
+            throw new VideoProcessingException(
+                    "Video processing interrupted",
+                    new InterruptedException(
+                            "Processing thread was interrupted"
+                    )
             );
         }
     }

@@ -54,6 +54,9 @@ public class Video implements Persistable<UUID> {
             columnDefinition = "TEXT")
     private String hlsPlaylistKey;
 
+    @Column(name = "thumbnail_key", length = 255)
+    private String thumbnailKey;
+
     @Column(name = "created_at",
             nullable = false,
             updatable = false)
@@ -85,7 +88,6 @@ public class Video implements Persistable<UUID> {
 
     @Column(name = "last_error", columnDefinition = "TEXT")
     private String lastError;
-
 
     public UUID getProcessingAttemptId() {
         return processingAttemptId;
@@ -122,6 +124,10 @@ public class Video implements Persistable<UUID> {
         this.originalFilename = originalFilename;
         this.storageKey = storageKey;
         this.status = VideoStatus.UPLOADING;
+    }
+
+    public String getThumbnailKey() {
+        return thumbnailKey;
     }
 
     public Instant getCreatedAt() {
@@ -271,6 +277,25 @@ public class Video implements Persistable<UUID> {
             String videoCodec
     ) {
 
+        markReady(
+                playlistKey,
+                durationMillis,
+                width,
+                height,
+                videoCodec,
+                false
+        );
+    }
+
+    public void markReady(
+            String playlistKey,
+            long durationMillis,
+            int width,
+            int height,
+            String videoCodec,
+            boolean thumbnailAvailable
+    ) {
+
         if (this.status != VideoStatus.PROCESSING) {
 
             throw new IllegalStateException(
@@ -295,9 +320,20 @@ public class Video implements Persistable<UUID> {
                 videoCodec
         );
 
-        this.hlsPlaylistKey = processingAttemptId == null
-                ? playlistKey
-                : id + "/" + processingAttemptId + "/index.m3u8";
+        String publishedDirectory = this.id.toString();
+
+        if (processingAttemptId != null) {
+
+            publishedDirectory += "/" + processingAttemptId;
+        }
+
+        this.hlsPlaylistKey =
+                publishedDirectory + "/index.m3u8";
+
+        this.thumbnailKey = thumbnailAvailable
+                ? publishedDirectory + "/thumbnail.jpg"
+                : null;
+
         this.status = VideoStatus.READY;
 
         this.nextRetryAt = null;

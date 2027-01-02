@@ -23,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.io.IOException;
 import java.io.InputStream;
 
+import com.StreamForge.StreamForge.thumbnail.ThumbnailStorageCleanup;
 
 class VideoUploadApiTests {
 
@@ -48,7 +49,8 @@ class VideoUploadApiTests {
                 videoRepository,
                 storageService,
                 transactionManager,
-                videoValidator
+                videoValidator,
+                mock(ThumbnailStorageCleanup.class)
         );
 
         mockMvc = MockMvcBuilders
